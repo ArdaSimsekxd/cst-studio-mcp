@@ -74,6 +74,7 @@ a license. A `FAIL` in the second project can also mean that your license lacks 
 | Particles | `cst_particle_source` `cst_particle_settings` |
 | Solver | `cst_solve` `cst_job` `cst_stop` `cst_sweep` `cst_optimize` |
 | Results | `cst_result_tree` `cst_result_1d` `cst_s_parameters` `cst_farfield` `cst_farfield_cut` `cst_eigenmodes` `cst_screenshot` `cst_export_ascii` `cst_export_touchstone` |
+| Field values | `cst_field_points` `cst_field_extremes` `cst_field_along_curve` `cst_face` `cst_field_on_face` |
 | Schematic | `cst_circuit` `cst_circuit_block` `cst_circuit_set` `cst_circuit_delete` `cst_circuit_port` `cst_circuit_connect` `cst_circuit_task` `cst_circuit_solve` `cst_circuit_export` |
 
 There is also a prompt, `design_patch_antenna`, that guides a complete patch design.
@@ -111,8 +112,9 @@ for the server.
 - `cst_attach` works only if CST has registered its window with Windows, and if CST and the MCP client run with the
   same rights. If it finds nothing, use `cst_open`.
 - Far-field efficiencies are returned as CST reports them.
-- The results of the static, thermal, mechanical and particle solvers have no tools of their own. Read their curves with
-  `cst_result_1d`, look at their fields with `cst_screenshot` and write them to a file with `cst_export_ascii`.
+- The field value tools read any 2D or 3D field, such as the electric field, the temperature or the stress, in the units
+  that CST uses. They do not read particle trajectories: write those to a file with `cst_export_ascii`.
+- Draw curves and faces for field values before the solver run. A later change of the model can delete the results.
 - The optimizer works on S-parameters. For other goals, compare values with `cst_sweep`.
 - There are no tools for Cable Studio, PCB Studio and wakefield beam settings.
 

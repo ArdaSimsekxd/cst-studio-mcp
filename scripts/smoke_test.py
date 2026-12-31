@@ -16,6 +16,7 @@ from mcp import Client
 
 from cst_studio_mcp import server
 
+FIELD = "2D/3D Results\\E-Field\\e-field (f=2.4) [1]"
 MODEL = [
     ("cst_new", {}),
     ("cst_units", {}),
@@ -32,6 +33,9 @@ MODEL = [
     ("cst_mesh", dict(cells_per_wavelength=10)),
     ("cst_discrete_port", dict(number=1, start=[0, "-feed", 0], end=[0, "-feed", "h"])),
     ("cst_monitor", dict(field="farfield", frequency=2.4)),
+    ("cst_monitor", dict(field="efield", frequency=2.4)),
+    ("cst_curve_points", dict(name="line", points=[[0, 0, 0.1], [0, 0, 1.5]], curve="gap")),
+    ("cst_face", dict(name="wall", solid="component1:substrate", point=[25, 25, 1.6])),
     ("cst_parameters", {}),
     ("cst_materials", {}),
     ("cst_solids", {}),
@@ -147,6 +151,10 @@ async def main() -> None:
             await step("cst_s_parameters", dict(max_points=5))
             await step("cst_farfield", dict(item="Farfields\\farfield (f=2.4) [1]"))
             await step("cst_farfield_cut", dict(item="Farfields\\farfield (f=2.4) [1]", step=30))
+            await step("cst_field_points", dict(item=FIELD, points=[[0, 14, 0.8], [0, 0, 0.8]]))
+            await step("cst_field_extremes", dict(item=FIELD))
+            await step("cst_field_along_curve", dict(item=FIELD, curve="gap", component="tangential", max_points=5))
+            await step("cst_field_on_face", dict(item=FIELD, face="wall", on_surface=True))
             await step("cst_export_touchstone", dict(path=str(options.folder / "smoke.s1p")))
             await step("cst_export_ascii", dict(item="1D Results\\S-Parameters\\S1,1", path=str(options.folder / "smoke.txt")))
             await step("cst_optimize", dict(variables=[dict(parameter="L", minimum=27, maximum=31)],

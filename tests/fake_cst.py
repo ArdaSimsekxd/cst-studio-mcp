@@ -6,7 +6,7 @@ from pathlib import Path
 
 class Curve:
     def __init__(self, x, y):
-        self.data = dict(x=x, yre=y, yim=[0.0] * len(x))
+        self.data = dict(x=x, y=y, yre=y, yim=[0.0] * len(x))
 
     def GetResultObjectType(self): return "1DC"
     def GetXLabel(self): return "Frequency / GHz"
@@ -129,6 +129,29 @@ class Eigenmodes:
     def GetNumberOfModesCalculated(self): return 2
     def GetModeFrequencyInHz(self, n): return n * 1e9
     def GetModeQFactor(self, n): return 1000.0
+
+
+def give(variables, *values):
+    for variable, value in zip(variables, values, strict=True):
+        variable.value = value
+
+
+class AlongCurve:
+    def GetField1D(self, curve, component, part):
+        scale = {("tangential", "real"): 10.0, ("tangential", "magnitude"): 2.0, ("abs", "magnitude"): 1.0}[component, part]
+        return Curve([0.0, 1.0, 2.0], [5 * scale, 6 * scale, 7 * scale])
+
+    def CalculateIntegral(self, curve, component, part, *found): give(found, 12.0, 0.0 if part == "magnitude" else -3.0)
+
+
+class OnFace:
+    def EvaluateOnSurface(self, on): self.on_surface = on
+    def GetValue(self, key): return {"max": 9.0, "max x": 1.0, "max y": 2.0, "max z": 3.0,
+                                   "min": 1.0, "min x": 4.0, "min y": 5.0, "min z": 6.0}[key]
+
+    def CalculateIntegral(self, face, component, part, *found):
+        give(found, 100.0 if self.on_surface else 50.0, 0.0, 4.0)
+        return face == "wall"
 
 
 class Optimizer:
@@ -278,6 +301,25 @@ class Project:
         time.sleep(self.solve_seconds)
         self.solved += bool(self.solve_result)
         return self.solve_result
+
+    def GetFieldVector(self, x, y, z, *found):
+        """A temperature: a scalar, which exists only below z = 5."""
+        if z >= 5 or not re.search("Temperature|E-Field", self.selected):
+            return False
+        give(found, 300.0 + z, 0.0, 0.0, 0.0, 0.0, 0.0)
+        return True
+
+    def GetFieldPlotMaximumPos(self, *found):
+        give(found, 1.0, 2.0, 3.0)
+        return 350.0
+
+    def GetFieldPlotMinimumPos(self, *found):
+        give(found, 0.0, 0.0, 0.0)
+        return 293.0
+
+    def GetFieldFrequency(self): return 0.0
+    def EvaluateFieldAlongCurve(self): return AlongCurve()
+    def EvaluateFieldOnFace(self): return OnFace()
 
     def SelectTreeItem(self, item):
         self.selected = item

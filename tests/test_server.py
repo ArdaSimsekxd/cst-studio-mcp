@@ -495,6 +495,10 @@ def test_components_and_curves_are_created_once(cst):
     ("cst_potential", dict(name="a", solid="a:b", face=[0, 0, 0]), "no solid"),
     ("cst_farfield_cut", dict(item="Farfields\\a", step=7), "divisor"),
     ("cst_farfield_cut", dict(item="Farfields\\a", fixed="theta", angle=0), "single directions"),
+    ("cst_face", dict(name="a"), "either solid and point"),
+    ("cst_face", dict(name="a", solid="a:b"), "either solid and point"),
+    ("cst_face", dict(name="a", solid="a:b", point=[0, 0, 0], profile="c:d"), "either solid and point"),
+    ("cst_face", dict(name="a", solid="a:b", point=[0, 0, 0]), "no solid"),
     ("cst_plane_wave", dict(direction=[0, 0, -1], electric_field=[0, 0, 1]), "parallel"),
     ("cst_circuit_block", dict(name="a", type="Touchstone", x=1, y=1), "needs file"),
     ("cst_circuit_block", dict(name="a", type="Ground", x=1, y=1, properties=dict(R="1;2")), "R|expression|1;2"),
@@ -563,6 +567,61 @@ def test_result_tree_curve_farfield_and_screenshot(cst):
         async with Client(server.mcp) as client:
             return await client.call_tool("cst_screenshot", {})
     assert asyncio.run(shoot()).content[0].type == "image"
+
+
+HEAT = "2D/3D Results\\Temperature"
+
+
+def test_field_at_points(cst):
+    found = use("cst_field_points", item=HEAT, points=[[0, 0, 1], [0, 0, 9]])
+    assert found["values"][0] == dict(point=[0, 0, 1], real=[301, 0, 0], imaginary=[0, 0, 0], magnitude=301)
+    assert found["values"][1]["error"] == "no value here"
+    with pytest.raises(RuntimeError, match="outside the calculated space"):
+        use("cst_field_points", item=HEAT, points=[[0, 0, 9]])
+
+
+def test_field_extremes(cst):
+    assert use("cst_field_extremes", item=HEAT) == dict(
+        item=HEAT, maximum=dict(value=350, position=[1, 2, 3]), minimum=dict(value=293, position=[0, 0, 0]))
+
+
+def test_missing_answers_are_not_read_as_zero(cst, monkeypatch):
+    monkeypatch.setattr(cst.project, "GetFieldPlotMaximumPos", lambda *found: 350.0, raising=False)
+    monkeypatch.setattr(cst.project, "GetFieldVector", lambda *found: True, raising=False)
+    for tool, arguments in (("cst_field_extremes", {}), ("cst_field_points", dict(points=[[0, 0, 0]]))):
+        with pytest.raises(RuntimeError, match="did not return the values"):
+            use(tool, item=HEAT, **arguments)
+
+
+def test_field_along_curve(cst):
+    with pytest.raises(RuntimeError, match="no curve 'curve1'"):
+        use("cst_field_along_curve", item=HEAT, curve="curve1")
+    use("cst_curve_points", name="line", points=[[0, 0], [2, 0]])
+    found = use("cst_field_along_curve", item=HEAT, curve="curve1", component="tangential", part="real", max_points=2)
+    assert (found["x"], found["y"], found["total_points"]) == ([0, 2], [50, 70], 3)
+    assert found["integral"] == dict(real=12, imaginary=-3)
+    assert use("cst_field_along_curve", item=HEAT, curve="curve1")["integral"] == dict(real=12, imaginary=0)
+
+
+def test_field_on_face(cst):
+    use("cst_brick", name="box", x=[0, 1], y=[0, 1], z=[0, 1])
+    use("cst_face", name="wall", solid="component1:box", point=[0, 0, 0])
+    macro = cst.project.steps[-1][1]
+    assert macro.startswith('Pick.ClearAllPicks\nPick.PickFaceFromPoint "component1:box", "0", "0", "0"\nWith Face')
+    with pytest.raises(RuntimeError, match="no face"):
+        use("cst_face", name="wall", solid="component1:box", point=[0, 0, 9])
+    with pytest.raises(RuntimeError, match="no curve 'curve1'"):
+        use("cst_face", name="area", profile="curve1:circle")
+    use("cst_curve_ellipse", name="circle", radius=1)
+    use("cst_face", name="area", profile="curve1:circle")
+    assert '.Type "CoverCurve"' in cst.project.steps[-1][1]
+    found = use("cst_field_on_face", item=HEAT, face="wall")
+    assert found["integral"] == dict(real=50, imaginary=0) and found["area"] == 4
+    assert found["maximum"] == dict(value=9, position=[1, 2, 3])
+    assert found["minimum"] == dict(value=1, position=[4, 5, 6])
+    assert use("cst_field_on_face", item=HEAT, face="wall", on_surface=True)["integral"]["real"] == 100
+    with pytest.raises(RuntimeError, match="CST rejected CalculateIntegral"):
+        use("cst_field_on_face", item=HEAT, face="ghost")
 
 
 # --- files and connection

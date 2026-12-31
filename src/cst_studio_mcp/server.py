@@ -756,7 +756,7 @@ if os.environ.get("CST_MCP_ALLOW_VBA") == "1":
     mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True))(cst_run_vba)
 
 
-from . import circuit, curves, optimizer, physics, waves  # noqa: E402,F401  importing them registers their tools
+from . import circuit, curves, fields, optimizer, physics, waves  # noqa: E402,F401  importing them registers their tools
 
 
 @mcp.prompt()
