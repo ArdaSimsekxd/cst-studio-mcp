@@ -10,7 +10,7 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
 from cst_studio_mcp import results, server, session as session_module, vba
-from fake_cst import App
+from fake_cst import App, Project, Tree
 
 S11 = "1D Results\\S-Parameters\\S1,1"
 
@@ -24,7 +24,7 @@ def cst(monkeypatch):
     monkeypatch.setattr(session_module, "installations", lambda: versions)
     monkeypatch.setattr(server, "installations", lambda: versions)
     monkeypatch.setattr(session_module.win32com.client, "DispatchEx", lambda progid: app)
-    monkeypatch.setattr(server, "session", session_module.Session())
+    server.session.__init__()  # the tools share this object, so it is reset and not replaced
     use("cst_new")
     return app
 
@@ -121,6 +121,8 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
     use("cst_boundary", zmin="electric")
     use("cst_background", z_space=[0, 10])
     use("cst_solver_settings", accuracy_db=-40)
+    use("cst_solver_settings", solver="eigenmode", modes=5)
+    use("cst_solver_settings", solver="thermal steady state")
     use("cst_mesh")
     use("cst_cylinder", name="a", radius=2, inner_radius=1, limits=[0, 5], axis="x", center=[9, 1, 2])
     use("cst_cone", name="b", bottom_radius=2, top_radius=1, limits=[0, 5])
@@ -136,15 +138,64 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
     use("cst_lumped_element", name="load", start=[0, 0, 0], end=[0, 0, 1], r=50)
     use("cst_monitor", field="farfield", frequency=2.4)
     use("cst_monitor", field="efield", frequency=2.4)
+    use("cst_wcs", mode="local", origin=[0, 0, 5], normal=[1, 0, 0], u_axis=[0, 1, 0])
+    use("cst_wcs", mode="global")
+    use("cst_curve_points", name="line", points=[[0, 0], [5, 0], [5, 5]])
+    use("cst_curve_points", name="wire", points=[[0, 0, 0], [5, 0, 1], [5, 5, 2]])
+    use("cst_curve_points", name="spline", points=[[0, 0], [5, 1], [9, 0]], smooth=True)
+    use("cst_curve_ellipse", name="circle", radius=1)
+    use("cst_curve_ellipse", name="ellipse", radius=1, second_radius=2)
+    use("cst_curve_arc", name="arc", center=[0, 0], start=[1, 0], angle=90)
+    use("cst_curve_formula", name="helix", x="5*cos(t)", y="5*sin(t)", z="t", t=[0, "10*pi"])
+    use("cst_extrude_curve", name="post", profile="curve1:circle", thickness=3)
+    use("cst_extrude_curve", name="disk", profile="curve1:circle", thickness=0)
+    use("cst_sweep_curve", name="spring", profile="curve1:circle", path="curve1:helix")
+    use("cst_loft", name="horn", profiles=["curve1:circle", "curve1:ellipse"])
+    use("cst_trace", name="meander", path="curve1:line", width=1, thickness=0.035)
+    use("cst_revolve", name="lens", points=[[0, 0], [5, 0], [0, 2]], axis="y")
+    use("cst_round_edges", solid="component1:post", points=[[1, 0, 0]], radius=0.2)
+    use("cst_chamfer_edges", solid="component1:post", points=[[1, 0, 0]], depth=0.2, face_point=[0, 0, 0])
+    use("cst_shell", solid="component1:post", thickness=0.1, open_faces=[[0, 0, 3]])
+    use("cst_thicken_sheet", solid="component1:disk", thickness=0.1)
+    use("cst_material", name="hot", epsilon=4, thermal_conductivity=0.3, heat_capacity=900, density=1800,
+        youngs_modulus=20, poissons_ratio=0.2, thermal_expansion=14)
+    use("cst_dispersive_material", name="water", model="debye", epsilon_infinity=5, coefficients=[78, 8.3e-12])
+    use("cst_dispersive_material", name="gold", model="drude", coefficients=[1.4e16, 1e14])
+    use("cst_dispersive_material", name="tissue", model="table", table=[[1, 50, 10], [2, 45, 9]])
+    use("cst_plane_wave")
+    use("cst_plane_wave", polarization="left circular", reference_frequency=10)
+    use("cst_unit_cell", period_x=5, period_y=5, theta=30)
+    use("cst_unit_cell", period_x=5, period_y=5, ground=True)
+    use("cst_probe", field="efield", position=[0, 0, 5])
+    face = dict(solid="component1:post", face=[0, 0, 0])
+    use("cst_potential", name="plus", volts=100, **face)
+    use("cst_magnet", name="magnet", remanence=1.2, **face)
+    use("cst_coil", name="coil", profile="curve1:circle", path="curve1:line", current=2, turns=100)
+    use("cst_heat_source", name="chip", watts=2, **face)
+    use("cst_temperature_source", name="sink", temperature=300, **face)
+    use("cst_thermal_surface", name="air", heat_transfer=8, emissivity=0.9, **face)
+    use("cst_thermal_boundary", zmin="isothermal")
+    use("cst_mechanical_load", name="clamp", kind="displacement", **face)
+    use("cst_mechanical_load", name="pull", kind="traction", vector=[0, 0, 9], axes="z", **face)
+    use("cst_particle_source", name="point", energy_ev=1000, current=0.01)
+    use("cst_particle_source", name="disk", energy_ev=1000, current=0.01, radius=2)
+    use("cst_particle_settings", magnetostatic=True, simulation_time=5)
+    use("cst_delete_curve", curve="curve1")
     macros = dict(cst.project.steps)
+    assert macros["define curve analyticalcurve: curve1:helix"].count("cos(t)") == 1
+    assert '.Rvector "0", "0", "1"' in macros["define rotate: component1:lens"]
+    assert macros["define rotate: component1:lens"].count(".LineTo") == 3
+    assert macros["chamfer edges of: component1:post"].endswith('Solid.ChamferEdge "0.2", "45", "False", "3"')
+    assert '.UseValue "False", "False", "True"' in macros["define traction: pull"]
+    assert '.Zmin "electric"' in macros["define unit cell"] and '.Port "Zmin"' not in macros["define unit cell"]
     assert macros["define frequency range"] == 'Solver.FrequencyRange "2", "3"'
     assert macros["boolean subtract: component1:a, component1:b"] == 'Solid.Subtract "component1:a", "component1:b"'
     cylinder = macros["define cylinder: component1:a"]
     assert '.Xrange "0", "5"' in cylinder and '.Ycenter "1"' in cylinder and "Xcenter" not in cylinder
     assert macros["define extrude: component1:e"].count(".LineTo") == 3
     assert '.Name "farfield (f=2.4)"' in macros["define monitor: farfield (f=2.4)"]
-    for macro in macros.values():
-        assert not macro.startswith("With") or macro.endswith("End With")
+    for _, macro in cst.project.steps:
+        assert len(re.findall("^With ", macro, re.M)) == macro.count("End With")
         for line in macro.splitlines():
             assert re.fullmatch(r'(With \w+|End With|\s*[.\w]+( "[^"]*"(, "[^"]*")*)?)', line), line
 
@@ -222,7 +273,265 @@ def test_sweep_restores_the_parameter_when_a_run_fails(cst):
     assert cst.project.parameters["L"] == "28"
 
 
+def test_stopping_a_sweep(cst, monkeypatch, tmp_path):
+    """cst_stop talks to CST's Python library in another process: here a small stand-in for that library."""
+    package = tmp_path / "AMD64" / "python_cst_libraries" / "cst"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    flag = tmp_path / "aborted"
+    (package / "interface.py").write_text(f"""
+def running_design_environments(): return [1]
+class Model:
+    def abort_solver(self): open({str(flag)!r}, "w").close()
+class Project: model3d = Model()
+class DesignEnvironment:
+    connect = classmethod(lambda cls, pid: cls())
+    def list_open_projects(self): return ["C:/other.cst", "C:/Work/Antenna.cst"]
+    def get_open_project(self, name): return Project() if "Antenna" in name else None
+""")
+    monkeypatch.setattr(session_module, "installations", lambda: {"2025": dict(exe=str(tmp_path / "CST DESIGN ENVIRONMENT.exe"))})
+
+    def solve():
+        deadline = time.time() + 20
+        while not flag.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        return False
+    monkeypatch.setattr(cst.project, "RunSolver", solve, raising=False)
+    use("cst_set_parameter", name="L", value="28")
+    use("cst_sweep", parameter="L", values=[25, 26, 27])
+    result = use("cst_stop")["result"]
+    assert len(result["rows"]) == 1 and result["stopped"] is True
+    assert cst.project.parameters["L"] == "28"
+
+
+def test_stopping_without_the_library_says_what_to_do(cst):
+    assert use("cst_stop") == dict(state="none")
+    cst.project.solve_seconds = 0.5
+    use("cst_solve")
+    with pytest.raises(RuntimeError, match="Stop the run in the CST window"):
+        use("cst_stop")
+    assert finish_job()["state"] == "finished"
+
+
+def test_stop_never_reaches_a_later_job(cst, monkeypatch):
+    """The first job ends while cst_stop is still talking to CST: nothing may start until it is done."""
+    def slow_library_search():
+        time.sleep(0.6)
+        return {}
+    cst.project.solve_seconds = 0.2
+
+    async def go():
+        first = await server.session.start("first", lambda: time.sleep(0.2) or "A")
+        assert first["state"] == "running"
+        monkeypatch.setattr(session_module, "installations", slow_library_search)
+        stopping = asyncio.create_task(server.session.stop())
+        await asyncio.sleep(0.4)
+        with pytest.raises(session_module.CSTError, match="cst_stop is still talking"):
+            await server.session.start("second", lambda: "B")
+        assert (await stopping)["result"] == "A"
+        await server.session.start("second", lambda: "B")
+        assert not server.session.stopping
+    asyncio.run(go())
+    assert finish_job()["result"] == "B"
+
+
+def test_stuck_call_cannot_be_stopped(cst):
+    async def go():
+        with pytest.raises(session_module.CSTError):
+            await server.session.run("slow", time.sleep, 0.5, timeout=0.1)
+        with pytest.raises(session_module.CSTError, match="not a solver run"):
+            await server.session.stop()
+    asyncio.run(go())
+
+
+def test_sweep_keeps_its_rows_when_cst_breaks(cst, monkeypatch):
+    use("cst_set_parameter", name="L", value="28")
+    solve, runs = cst.project.RunSolver, []
+
+    def fragile():
+        runs.append(1)
+        if len(runs) > 1:
+            monkeypatch.setattr(cst.project, "Rebuild", broken, raising=False)
+            broken()
+        return solve()
+
+    def broken():
+        raise pywintypes.com_error(-2147023174, "The RPC server is unavailable.", None, None)
+    monkeypatch.setattr(cst.project, "RunSolver", fragile, raising=False)
+    use("cst_sweep", parameter="L", values=[25, 26, 27])
+    result = finish_job()["result"]
+    assert "minimum" in result["rows"][0] and ["error" in row for row in result["rows"]] == [False, True, True]
+    assert result["restored"] is None and "should be 28" in result["restore_error"]
+
+
+def test_sweep_refuses_results_of_older_runs(cst, monkeypatch):
+    use("cst_set_parameter", name="L", value="28")
+    monkeypatch.setattr(Tree, "GetResultIDsFromTreeItem", lambda self, item: ("3D:RunID:1",))
+    use("cst_sweep", parameter="L", values=[25])
+    assert "no run" in finish_job()["result"]["rows"][0]["error"]
+
+
+def test_optimizer(cst):
+    use("cst_set_parameter", name="L", value=28)
+    use("cst_optimize", variables=[dict(parameter="L", minimum=26, maximum=32)],
+        goals=[dict(target=-15, frequency=[2.3, 2.5])], algorithm="cma-es")
+    result = finish_job()["result"]
+    assert (result["before"], result["after"]) == (dict(L=28), dict(L=29))
+    calls = cst.project.optimizer.calls
+    assert ("SetGoalTarget", -15) in calls and ("SetGoalRange", 2.3, 2.5) in calls and ("SetMaxEval", 30, "CMAES") in calls
+    with pytest.raises(RuntimeError, match="below maximum"):
+        use("cst_optimize", variables=[dict(parameter="L", minimum=5, maximum=1)], goals=[{}])
+    with pytest.raises(RuntimeError, match="needs a frequency"):
+        use("cst_optimize", variables=[dict(parameter="L", minimum=1, maximum=5)], goals=[dict(operator="move min")])
+    use("cst_optimize", variables=[dict(parameter="ghost", minimum=0, maximum=1)], goals=[{}])
+    assert "no parameter ghost" in finish_job()["error"]
+
+
+# --- schematic
+
+
+def test_schematic(cst, tmp_path):
+    use("cst_circuit_block", name="C1", type="CircuitBasic\\Capacitor", x=50000, y=50000, rotation=90)
+    use("cst_circuit_set", block="C1", properties=dict(Capacitance=1.5))
+    use("cst_circuit_port", number=1, x=49000, y=50000)
+    use("cst_circuit_connect", start="port:1", end="C1:1")
+    use("cst_circuit_task", name="SP", minimum=2, maximum=3)
+    assert use("cst_circuit") == dict(
+        blocks=[dict(name="C1", type="CircuitBasic\\Capacitor", pins=["1", "2"], properties=dict(Capacitance="1.5"))],
+        ports=["1"], tasks=["SP"])
+    assert cst.schematic.links == [(1, ("C1", "1"))] and cst.schematic.ports["1"]["impedance"] == 50
+    with pytest.raises(RuntimeError, match="already exists"):
+        use("cst_circuit_block", name="C1", type="Ground", x=1, y=1)
+    with pytest.raises(RuntimeError, match="no Block 'R9'"):
+        use("cst_circuit_connect", start="port:1", end="R9:1")
+    with pytest.raises(RuntimeError, match="not a pin"):
+        use("cst_circuit_connect", start="C1", end="port:1")
+    use("cst_circuit_solve")
+    assert finish_job()["state"] == "finished"
+    exported = use("cst_circuit_export", task="SP", path=str(tmp_path / "matched.s1p"))
+    assert exported["path"].endswith("matched.s1p") and exported["total_lines"] == 2
+    with pytest.raises(RuntimeError, match="already exists"):
+        use("cst_circuit_export", task="SP", path=str(tmp_path / "matched.s2p"))
+    use("cst_circuit_delete", block="C1")
+    assert use("cst_circuit")["blocks"] == []
+
+
+def test_schematic_of_another_project_is_not_touched(cst):
+    use("cst_circuit_block", name="R1", type="CircuitBasic\\Resistor", x=1, y=1)
+    cst.active = Project()
+    cst.active.path = "C:\\work\\other"
+    with pytest.raises(RuntimeError, match="Another project is active"):
+        use("cst_circuit_delete", block="R1")
+    assert "R1" in cst.schematic.blocks
+
+
+def test_touchstone_guard_takes_brackets_literally(cst, tmp_path):
+    (tmp_path / "run[1].s1p").write_text("precious")
+    use("cst_circuit_task", name="SP", minimum=2, maximum=3)
+    use("cst_circuit_solve")
+    finish_job()
+    with pytest.raises(RuntimeError, match="already exists"):
+        use("cst_circuit_export", task="SP", path=str(tmp_path / "run[1].s2p"))
+    assert (tmp_path / "run[1].s1p").read_text() == "precious"
+
+
+# --- more geometry, materials and sources
+
+
+def test_material_file_with_other_vba_is_refused(cst, tmp_path):
+    folder = tmp_path / "Library" / "Materials"
+    folder.mkdir(parents=True)
+    cst.project.install_path = str(tmp_path)
+    for i, line in enumerate(['Shell "calc"', '.Epsilon "4" : Shell "calc"', '.Epsilon Shell("calc")']):
+        (folder / f"bad{i}.mtd").write_text(f"[Definition]\n{line}\n")
+        with pytest.raises(RuntimeError, match="does not run"):
+            use("cst_load_material", name=f"bad{i}")
+
+
+def test_refused_shapes_leave_nothing_behind(cst):
+    with pytest.raises(RuntimeError, match="cst_material: ghost"):
+        use("cst_brick", name="a", x=[0, 1], y=[0, 1], z=[0, 1], material="ghost")
+    with pytest.raises(RuntimeError, match="cst_set_parameter: r"):
+        use("cst_curve_ellipse", name="a", radius="r")
+    assert cst.project.steps == []
+
+
+def test_library_material_is_loaded_with_its_definition(cst, tmp_path):
+    folder = tmp_path / "Library" / "Materials"
+    folder.mkdir(parents=True)
+    (folder / "FR-4 (lossy).mtd").write_text('[Description]\nx\n[Definition]\n.FrqType "all"\n.Epsilon "4.3"\n[Other]\n.Mu "9"\n')
+    cst.project.install_path = str(tmp_path)
+    assert use("cst_library_materials", search="fr-4") == dict(materials=["FR-4 (lossy)"], total=1)
+    use("cst_load_material", name="FR-4 (lossy)")
+    assert cst.project.steps[-1][1] == 'With Material\n.Reset\n.Name "FR-4 (lossy)"\n.FrqType "all"\n.Epsilon "4.3"\n.Create\nEnd With'
+    use("cst_brick", name="board", x=[0, 1], y=[0, 1], z=[0, 1], material="FR-4 (lossy)")
+    for name, message in (("FR-4 (lossy)", "already exists"), ("..\\secret", "no material")):
+        with pytest.raises(RuntimeError, match=message):
+            use("cst_load_material", name=name)
+
+
+def test_curve_formula_still_needs_the_other_parameters(cst):
+    with pytest.raises(RuntimeError, match="cst_set_parameter: r$"):
+        use("cst_curve_formula", name="helix", x="r*cos(t)", y=0, z=0, t=[0, 1])
+
+
+def test_components_and_curves_are_created_once(cst):
+    for name in "ab":
+        use("cst_brick", name=name, x=[0, 1], y=[0, 1], z=[0, 1])
+        use("cst_curve_ellipse", name=name, radius=1)
+    captions = [caption for caption, _ in cst.project.steps]
+    assert captions.count("new component: component1") == captions.count("new curve: curve1") == 1
+    assert use("cst_curves") == ["curve1"]
+
+
+@pytest.mark.parametrize("tool, arguments, message", [
+    ("cst_curve_points", dict(name="a", points=[[0, 0], [1, 1, 1]]), "same number"),
+    ("cst_dispersive_material", dict(name="a", model="debye", coefficients=[1]), "relaxation time"),
+    ("cst_dispersive_material", dict(name="a", model="table"), "two rows"),
+    ("cst_plane_wave", dict(polarization="left circular"), "reference_frequency"),
+    ("cst_solver_settings", dict(solver="eigenmode", accuracy_db=-30), "time domain"),
+    ("cst_material", dict(name="a", youngs_modulus=1), "together"),
+    ("cst_mechanical_load", dict(name="a", solid="a:b", face=[0, 0, 0], kind="traction", axes=""), "axes"),
+    ("cst_potential", dict(name="a", solid="a:b", face=[0, 0, 0]), "no solid"),
+    ("cst_farfield_cut", dict(item="Farfields\\a", step=7), "divisor"),
+    ("cst_farfield_cut", dict(item="Farfields\\a", fixed="theta", angle=0), "single directions"),
+    ("cst_plane_wave", dict(direction=[0, 0, -1], electric_field=[0, 0, 1]), "parallel"),
+    ("cst_circuit_block", dict(name="a", type="Touchstone", x=1, y=1), "needs file"),
+    ("cst_circuit_block", dict(name="a", type="Ground", x=1, y=1, properties=dict(R="1;2")), "R|expression|1;2"),
+    ("cst_circuit_block", dict(name="a", type="Ground", x=1, y=1, properties=dict(R="ghost")), "cst_set_parameter: ghost"),
+    ("cst_circuit_task", dict(name="a", minimum=3, maximum=2), "min, max"),
+    ("cst_potential", dict(name="a", solid="a:b", face=[0, 0, "inf"]), "finite"),
+])
+def test_wrong_requests_are_refused(cst, tool, arguments, message):
+    with pytest.raises(RuntimeError, match=message):
+        use(tool, **arguments)
+    assert cst.project.steps == []
+
+
+def test_point_beside_the_face_is_refused(cst):
+    use("cst_brick", name="a", x=[0, 1], y=[0, 1], z=[0, 1])
+    with pytest.raises(RuntimeError, match="no face"):
+        use("cst_potential", name="plus", solid="component1:a", face=[0, 0, 9])
+
+
+def test_thermal_losses_need_the_other_project(cst, tmp_path):
+    with pytest.raises(RuntimeError, match="no file"):
+        use("cst_thermal_losses", path=str(tmp_path / "em.cst"), frequency=2.4)
+    (tmp_path / "em.cst").touch()
+    use("cst_thermal_losses", path=str(tmp_path / "em.cst"), frequency=2.4)
+    assert '.FrequencyParameter "2.4"' in cst.project.steps[-1][1]
+
+
 # --- results
+
+
+def test_farfield_cut_goes_around_the_whole_plane(cst):
+    cut = use("cst_farfield_cut", item="Farfields\\farfield (f=2.4) [1]", angle=90, step=30)
+    assert cut["angles"][::3] == [0, 90, 180, 270, 360]
+    assert cut["db"][::3] == [6.5, -2.5, -11.5, -2.5, 6.5]  # theta 0, 90, 180, then 90 and 0 on the other side
+    assert cut["beam_width"] == 80
+    assert use("cst_farfield", item="Farfields\\a", quantity="rcs")["total_rcs"] == 0.01
+    assert use("cst_eigenmodes")[1] == dict(mode=2, frequency_hz=2e9, q=1000)
 
 
 def test_s_parameters_give_resonance_and_bandwidth(cst):

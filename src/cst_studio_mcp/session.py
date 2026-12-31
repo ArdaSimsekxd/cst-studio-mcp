@@ -5,6 +5,9 @@ finished becomes `job`, and new work is refused until it ends. Nothing is ever q
 a running solver: a client that times out and retries cannot start a second simulation.
 """
 import asyncio
+import subprocess
+import sys
+import threading
 import time
 import winreg
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -22,9 +25,33 @@ from .vba import Macro, parameters_in
 BUILT_IN_MATERIALS = {"pec", "vacuum"}
 CALL_TIMEOUT = 90  # seconds before a call that is not a solver run is reported as stuck
 
+# Runs in its own process: CST's library is a binary for certain Python versions and may fail to load.
+ABORT = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from cst.interface import DesignEnvironment, running_design_environments
+wanted = os.path.normcase(sys.argv[2])
+for pid in running_design_environments():
+    environment = DesignEnvironment.connect(pid)
+    for name in environment.list_open_projects():
+        if os.path.splitext(os.path.normcase(name))[0] == wanted:
+            project = environment.get_open_project(name)
+            (getattr(project, "model3d", None) or project.modeler).abort_solver()
+            sys.exit(0)
+sys.exit("CST's Python library does not see the open project.")
+"""
+
 
 class CSTError(ToolError):
     pass
+
+
+@dataclass
+class Switch:
+    """Connects a long run with the request to stop it."""
+    requested: bool = False
+    path: str | None = None  # of the project that the run belongs to, without .cst
+    path_read: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass
@@ -33,6 +60,7 @@ class Job:
     future: Future
     started: float = field(default_factory=time.time)
     ended: float | None = None
+    switch: Switch | None = None  # only long runs can be stopped
 
     def __post_init__(self) -> None:
         self.future.add_done_callback(lambda _: setattr(self, "ended", time.time()))
@@ -95,6 +123,8 @@ class Session:
         self._lock = asyncio.Lock()
         self.job: Job | None = None
         self.progress: str | None = None  # set by long work, shown while it runs
+        self._switch = Switch()  # of the latest long run
+        self._aborting = False  # while True nothing may start, or the abort could reach the wrong run
         self.app: Any = None
         self._project: Any = None
         self.version: str | None = None
@@ -111,6 +141,13 @@ class Session:
         if self.busy:
             raise CSTError(f"CST is still busy with: {self.job.label}. Nothing was started. "
                            "Use cst_job to follow it, and check the CST window for an open dialog.")
+        if self._aborting:
+            raise CSTError("cst_stop is still talking to CST. Nothing was started. Try again in some seconds.")
+
+    @property
+    def stopping(self) -> bool:
+        """Tells long work with several runs not to start the next one."""
+        return self._switch.requested
 
     async def run(self, label: str, work: Callable[..., Any], *args: Any,
                   timeout: float = CALL_TIMEOUT) -> Any:
@@ -137,9 +174,59 @@ class Session:
         """Start long work, such as a solver run, and return at once."""
         async with self._lock:
             self._check_idle()
-            self.progress = None
-            self.job = Job(label, self._thread.submit(work, *args))
+            self.progress, self._switch = None, Switch()
+            self.job = Job(label, self._thread.submit(self._long, self._switch, work, *args), switch=self._switch)
             return self.job_status()
+
+    def _long(self, switch: Switch, work: Callable[..., Any], *args: Any) -> Any:
+        try:  # needed by stop(), which cannot ask CST while it solves
+            switch.path = invoke(self.project, "GetProjectPath", "Project")
+        except (pywintypes.com_error, AttributeError, CSTError):
+            pass
+        switch.path_read.set()
+        try:
+            return work(*args)
+        except (CSTError, pywintypes.com_error) as error:
+            if switch.requested:
+                raise CSTError(f"The run ended after cst_stop. {explain(error)}") from error
+            raise
+
+    async def stop(self) -> dict[str, Any]:
+        """Stop the long run that is active now. Never a later one."""
+        job = self.job
+        if job is None or job.future.done():
+            return self.job_status()
+        if job.switch is None:
+            raise CSTError(f"'{job.label}' is not a solver run. Check the CST window for an open dialog.")
+        if self._aborting:
+            raise CSTError("cst_stop is already running.")
+        job.switch.requested = self._aborting = True
+        await asyncio.to_thread(self._abort, job)
+        await asyncio.wait([asyncio.wrap_future(job.future)], timeout=15)
+        return self.job_status(job)
+
+    def _abort(self, job: Job) -> None:
+        """Ask CST to abort its solver, through its Python library. Not for the CST thread, which is blocked."""
+        by_hand = "Stop the run in the CST window. No further run of this job will start."
+        try:
+            job.switch.path_read.wait(5)
+            exe = installations().get(self.version or "", {}).get("exe")
+            folders = [Path(exe).parent / name for name in ("AMD64/python_cst_libraries", "python_cst_libraries")] if exe else []
+            library = next((folder for folder in folders if folder.is_dir()), None)
+            if job.future.done():
+                return
+            if library is None or not job.switch.path:
+                raise CSTError(f"CST's Python library or the path of the project was not found. {by_hand}")
+            done = subprocess.run([sys.executable, "-I", "-c", ABORT, str(library), job.switch.path], timeout=40,
+                                  capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+            if done.returncode and not job.future.done():
+                reason = (done.stderr.strip().splitlines() or ["unknown reason"])[-1]
+                raise CSTError(f"CST could not be asked to stop: {reason} {by_hand}")
+        except subprocess.TimeoutExpired:
+            raise CSTError(f"CST did not answer the request to stop. {by_hand}") from None
+        finally:
+            self._aborting = False
 
     def job_status(self, job: Job | None = None) -> dict[str, Any]:
         """Describe a job, by default the latest one."""
@@ -233,17 +320,18 @@ class Session:
         if not invoke_bool(invoke(self.project, "Solid"), "DoesExist", solid):
             raise CSTError(f"There is no solid {solid!r}. Use cst_solids to list them.")
 
-    def history(self, caption: str, macro: Macro) -> None:
-        """Run a macro as a step in the model history, so that a rebuild repeats it.
-
-        A missing parameter or material would open a dialog in CST, so both are checked first.
-        """
+    def require(self, macro: Macro) -> None:
+        """A missing parameter or material would open a dialog in CST, so both are checked first."""
         self.require_parameters(*macro.parameters)
         library = invoke(self.project, "Material") if macro.materials else None
         missing = [m for m in sorted(macro.materials) if m.lower() not in BUILT_IN_MATERIALS
                    and not invoke_bool(library, "Exists", m)]
         if missing:
             raise CSTError(f"Create these materials first with cst_material: {', '.join(missing)}")
+
+    def history(self, caption: str, macro: Macro) -> None:
+        """Run a macro as a step in the model history, so that a rebuild repeats it."""
+        self.require(macro)
         invoke(self.project, "AddToHistory", caption, macro)
 
     def select(self, item: str) -> None:
@@ -256,6 +344,17 @@ class Session:
         finally:
             if self.owns_window:
                 self._quiet(self.app, True)
+
+    @property
+    def schematic(self) -> Any:
+        # CST offers only the schematic of the active project, and the user can activate another one.
+        own, active = invoke(self.project, "GetProjectPath", "Project"), invoke(self.app, "Active3D")
+        if active is None or isinstance(active, (str, int)) or invoke(active, "GetProjectPath", "Project") != own:
+            raise CSTError(f"Another project is active in CST. Activate {own} in the CST window and retry.")
+        found = invoke(self.app, "ActiveDS")
+        if found is None or isinstance(found, (str, int)):
+            raise CSTError("CST gives no access to the schematic of this project. Open its Schematic tab once and retry.")
+        return found
 
     @property
     def tree(self) -> Any:

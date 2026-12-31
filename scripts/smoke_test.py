@@ -1,7 +1,9 @@
-"""Builds a 2.4 GHz patch antenna in a real CST, to check the server against your CST version.
+"""Checks the server against your CST version: a 2.4 GHz patch antenna, then a project that uses the other tools.
 
-    python scripts/smoke_test.py C:\\work\\smoke           builds the model, saves it, takes a picture
-    python scripts/smoke_test.py C:\\work\\smoke --solve   also runs the solver (uses a license)
+    python scripts/smoke_test.py C:\\work\\smoke           builds and saves both, takes pictures
+    python scripts/smoke_test.py C:\\work\\smoke --solve   also solves, stops and optimizes the antenna (uses a license)
+
+The second project makes no physical sense. A FAIL there can also mean that your license lacks a module.
 
 The folder must exist and must not contain files of an earlier run. CST stays open afterwards.
 """
@@ -38,28 +40,99 @@ MODEL = [
 ]
 
 
+POST = dict(solid="component1:post", face=[0, 0, 0])
+OTHERS = [
+    ("cst_release", {}),
+    ("cst_new", {}),
+    ("cst_units", {}),
+    ("cst_frequency_range", dict(minimum=2, maximum=3)),
+    # curves and solids made from them
+    ("cst_curve_ellipse", dict(name="circle", radius=2, curve="post")),
+    ("cst_extrude_curve", dict(name="post", profile="post:circle", thickness=10)),
+    ("cst_curve_formula", dict(name="path", x="20+8*cos(t)", y="8*sin(t)", z="2*t", t=[0, "4*pi"], curve="helix")),
+    ("cst_curve_ellipse", dict(name="wire", radius=1, curve="wire")),
+    ("cst_sweep_curve", dict(name="spring", profile="wire:wire", path="helix:path")),
+    ("cst_curve_ellipse", dict(name="low", radius=3, center=[-20, 0], curve="low")),
+    ("cst_wcs", dict(mode="local", origin=[-20, 0, 10])),
+    ("cst_curve_points", dict(name="high", points=[[-5, -5], [5, -5], [5, 5], [-5, 5], [-5, -5]], curve="high")),
+    ("cst_wcs", dict(mode="global")),
+    ("cst_loft", dict(name="transition", profiles=["low:low", "high:high"])),
+    ("cst_curve_points", dict(name="line", points=[[0, -30], [20, -30], [20, -40]], curve="line")),
+    ("cst_trace", dict(name="trace", path="line:line", width=1, thickness=0.1)),
+    ("cst_curve_arc", dict(name="arc", center=[0, 60], start=[5, 60], angle=90, curve="arc")),
+    ("cst_curve_ellipse", dict(name="disk", radius=3, second_radius=2, center=[-20, 45], curve="disk")),
+    ("cst_extrude_curve", dict(name="disk", profile="disk:disk", thickness=0)),
+    ("cst_thicken_sheet", dict(solid="component1:disk", thickness=0.5)),
+    ("cst_revolve", dict(name="lens", points=[[0, 0], [5, 0], [0, 3]], origin=[45, 0, 0])),
+    ("cst_curves", {}),
+    # edges
+    ("cst_brick", dict(name="box", x=[-5, 5], y=[40, 50], z=[0, 10])),
+    ("cst_round_edges", dict(solid="component1:box", points=[[5, 50, 5]], radius=1)),
+    ("cst_chamfer_edges", dict(solid="component1:box", points=[[-5, 50, 5]], depth=1, face_point=[-5, 45, 5])),
+    ("cst_shell", dict(solid="component1:box", thickness=1, open_faces=[[0, 45, 10]])),
+    # materials
+    ("cst_library_materials", dict(search="fr-4")),
+    ("cst_load_material", dict(name="FR-4 (lossy)")),
+    ("cst_material", dict(name="warm", epsilon=4, thermal_conductivity=0.3, heat_capacity=900, density=1800,
+                          youngs_modulus=20, poissons_ratio=0.2, thermal_expansion=14)),
+    ("cst_dispersive_material", dict(name="debye", model="debye", epsilon_infinity=5, coefficients=[78, 8.3e-12])),
+    ("cst_dispersive_material", dict(name="table", model="table", table=[[2, 50, 10], [2.5, 48, 10.5], [3, 46, 11]])),
+    # schematic
+    ("cst_circuit_block", dict(name="R1", type="CircuitBasic\\Resistor", x=50000, y=52000)),
+    ("cst_circuit_port", dict(number=1, x=49000, y=52000)),
+    ("cst_circuit_connect", dict(start="port:1", end="R1:1")),
+    ("cst_circuit_task", dict(name="SP", minimum=2, maximum=3)),
+    ("cst_circuit", {}),
+    # sources for the other solvers
+    ("cst_potential", dict(name="plus", volts=100, **POST)),
+    ("cst_curve_points", dict(name="core", points=[[60, 0], [80, 0], [80, 20], [60, 20], [60, 0]], curve="core")),
+    ("cst_curve_ellipse", dict(name="turn", radius=1, curve="turn")),
+    ("cst_coil", dict(name="coil", profile="turn:turn", path="core:core", current=1, turns=10)),
+    ("cst_magnet", dict(name="magnet", remanence=1.2, solid="component1:lens", face=[46, 0, 0])),
+    ("cst_heat_source", dict(name="chip", watts=1, **POST)),
+    ("cst_temperature_source", dict(name="sink", temperature=300, solid="component1:lens", face=[46, 0, 0])),
+    ("cst_thermal_surface", dict(name="air", heat_transfer=8, emissivity=0.9, **POST)),
+    ("cst_thermal_boundary", {}),
+    ("cst_mechanical_load", dict(name="clamp", kind="displacement", **POST)),
+    ("cst_particle_source", dict(name="beam", energy_ev=1000, current=0.01, position=[0, 0, 30], radius=2)),
+    ("cst_particle_settings", {}),
+    # waves
+    ("cst_plane_wave", {}),
+    ("cst_probe", dict(field="efield", position=[0, 0, 40])),
+    ("cst_unit_cell", dict(period_x=150, period_y=150, theta=30)),
+    *(("cst_solver_settings", dict(solver=solver)) for solver in
+      ("eigenmode", "electrostatic", "magnetostatic", "low frequency", "thermal steady state", "mechanics",
+       "particle tracking", "time domain")),
+]
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--solve", action="store_true")
     options = parser.parse_args()
-    if any(options.folder.glob("smoke.*")):
+    if any(options.folder.glob("smoke*")):
         raise SystemExit(f"{options.folder} has files of an earlier run. Use an empty folder.")
     failed = []
+    picture = options.folder / "smoke.png"
 
     async with Client(server.mcp) as client:
         async def step(tool: str, arguments: dict) -> dict | None:
             result = await client.call_tool(tool, arguments)
             if result.content and result.content[0].type == "image":
-                (options.folder / "smoke.png").write_bytes(base64.b64decode(result.content[0].data))
-                answer = "saved as smoke.png"
+                picture.write_bytes(base64.b64decode(result.content[0].data))
+                answer = f"saved as {picture.name}"
             else:
                 answer = result.content[0].text if result.content else ""
-            bad = result.is_error or (result.structured_content or {}).get("state") == "failed"
+            bad = result.is_error or tool != "cst_stop" and (result.structured_content or {}).get("state") == "failed"
             print("FAIL" if bad else "ok  ", tool, " ".join(answer.split())[:300], flush=True)
             if bad:
                 failed.append(tool)
             return result.structured_content
+
+        async def finish() -> None:
+            while (await step("cst_job", dict(wait_seconds=30)) or {}).get("state") == "running":
+                pass
 
         for tool, arguments in MODEL:
             await step(tool, arguments)
@@ -69,14 +142,26 @@ async def main() -> None:
         await step("cst_screenshot", {})
         if options.solve:
             await step("cst_solve", {})
-            while (await step("cst_job", dict(wait_seconds=30)) or {}).get("state") == "running":
-                pass
+            await finish()
             await step("cst_result_tree", {})
             await step("cst_s_parameters", dict(max_points=5))
             await step("cst_farfield", dict(item="Farfields\\farfield (f=2.4) [1]"))
+            await step("cst_farfield_cut", dict(item="Farfields\\farfield (f=2.4) [1]", step=30))
             await step("cst_export_touchstone", dict(path=str(options.folder / "smoke.s1p")))
             await step("cst_export_ascii", dict(item="1D Results\\S-Parameters\\S1,1", path=str(options.folder / "smoke.txt")))
+            await step("cst_optimize", dict(variables=[dict(parameter="L", minimum=27, maximum=31)],
+                                            goals=[dict(frequency=[2.35, 2.45])], max_evaluations=3))
+            await finish()
+            await step("cst_set_parameter", dict(name="L", value=28))
+            await step("cst_solve", {})
+            if (await step("cst_stop", {}) or {}).get("state") in (None, "running"):
+                await finish()
             await step("cst_save", {})
+        picture = options.folder / "smoke_tools.png"
+        for tool, arguments in OTHERS:
+            await step(tool, arguments)
+        await step("cst_save_as", dict(path=str(options.folder / "smoke_tools.cst")))
+        await step("cst_screenshot", {})
         await step("cst_release", {})
     raise SystemExit(f"Failed: {', '.join(failed)}" if failed else 0)
 

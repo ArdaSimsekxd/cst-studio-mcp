@@ -88,8 +88,8 @@ def bands(x: list[float], db: list[float], threshold: float) -> list[dict[str, f
     return [dict(start=a, stop=b, width=b - a) for a, b in found]
 
 
-def s_parameter(session: Session, item: str, threshold: float) -> dict[str, Any]:
-    values = curve(session, item)
+def s_parameter(session: Session, item: str, threshold: float, run: str = "") -> dict[str, Any]:
+    values = curve(session, item, run)
     if not values["x"]:
         raise CSTError(f"{item!r} has no points.")
     db = decibels(values)

@@ -56,10 +56,25 @@ class Plot:
     def RestoreView(self, view): pass
     def ZoomToStructure(self): pass
     def Update(self): pass
-    def StoreImage(self, path, width, height): Path(path).write_bytes(b"\x89PNG fake")
+    def ExportImage(self, path, width, height): Path(path).write_bytes(b"\x89PNG fake")
 
 
 class Farfield:
+    def __init__(self): self.settings, self.points = {}, []
+    def Reset(self): self.__init__()
+    def Vary(self, angle): self.settings["vary"] = angle
+    def Phi(self, angle): self.settings["phi"] = angle
+    def Theta(self, angle): self.settings["theta"] = angle
+    def Step(self, angle): pass
+    def SetMainLobeThreshold(self, value): pass
+    def GetMainLobeDirection(self): return 0.0
+    def GetAngularWidthXdB(self): return 80.0
+    def GetSideLobeSuppression(self): return -12.0
+    def GetSideLobeLevel(self): return -5.5
+    def GetTotalRCS(self): return 0.01
+    def AddListEvaluationPoint(self, theta, phi, radius, system, kind, frequency): self.points.append((theta, phi))
+    def CalculateList(self, name): assert name == ""
+    def GetList(self, component): return tuple(6.5 - theta / 10 for theta, _ in self.points)
     def Plottype(self, kind): pass
     def SetPlotMode(self, mode): pass
     def SetScaleLinear(self, flag): pass
@@ -90,8 +105,134 @@ class Mesh:
     def GetNumberOfMeshCells(self): return 12345
 
 
+class Names:
+    """Components."""
+    def __init__(self, names): self.names = names
+    def DoesExist(self, name): return name in self.names
+
+
+class Curves:
+    def __init__(self, names): self.names = names
+
+    def StartCurveNameIteration(self, kind):
+        self.rest = iter(self.names)
+        return len(self.names)
+
+    def GetNextCurveName(self): return next(self.rest, "")
+
+
+class Pick:
+    def GetFaceIdFromPoint(self, solid, x, y, z): return 0 if z == 9 else 3  # tests use z = 9 for a point beside the solid
+
+
+class Eigenmodes:
+    def GetNumberOfModesCalculated(self): return 2
+    def GetModeFrequencyInHz(self, n): return n * 1e9
+    def GetModeQFactor(self, n): return 1000.0
+
+
+class Optimizer:
+    """Records its settings. Start moves every parameter to the middle of its range."""
+    def __init__(self, project): self.project, self.calls, self.ranges = project, [], {}
+
+    def __getattr__(self, method):
+        if not method.startswith(("Set", "Init", "Reset", "Delete", "StartActiveSolver")):
+            raise AttributeError(method)
+        return lambda *args: self.calls.append((method, *args))
+
+    def SelectParameter(self, name, use): self.ranges[name] = []
+    def SetParameterMin(self, value): self.ranges[list(self.ranges)[-1]].append(value)
+    SetParameterMax = SetParameterMin
+
+    def AddGoal(self, kind):
+        self.calls.append(("AddGoal", kind))
+        return 7
+
+    def SelectGoal(self, goal, use): assert goal == 7
+
+    def Start(self):
+        for name, limits in self.ranges.items():
+            self.project.parameters[name] = str(sum(limits) / 2)
+
+
+class Item:
+    """An object of the schematic: collects its settings until Create."""
+    kind = ""
+
+    def __init__(self, sheet): self.sheet, self.settings = sheet, {}
+    def Reset(self): self.settings = {}
+    def Name(self, name): self.settings["name"] = name
+    def Type(self, kind): self.settings["type"] = kind
+    def Position(self, x, y): self.settings["position"] = (x, y)
+    def DoesExist(self): return self.settings.get("name") in getattr(self.sheet, self.kind)
+    def Create(self): getattr(self.sheet, self.kind)[self.settings["name"]] = self.settings
+
+    def start(self):
+        self.rest = iter(getattr(self.sheet, self.kind))
+        return len(getattr(self.sheet, self.kind))
+
+    def following(self): return next(self.rest, "")
+
+
+class Block(Item):
+    kind = "blocks"
+    StartBlockNameIteration, GetNextBlockName = Item.start, Item.following
+    def current(self): return self.sheet.blocks.get(self.settings["name"], self.settings)
+    def SetDoubleProperty(self, name, value): self.current().setdefault("properties", {})[name] = value
+    def SetFile(self, path): self.settings["file"] = path
+    def Rotate(self, angle): self.settings["angle"] = angle
+    def Delete(self): del self.sheet.blocks[self.settings["name"]]
+    def GetTypeName(self): return self.current()["type"]
+    def GetNumberOfPorts(self): return 2
+    def GetPortName(self, i): return str(i + 1)
+    def StartPropertyIteration(self): self.properties = iter(self.current().get("properties", {}).items())
+
+    def GetNextProperty(self, name, kind, value):
+        name.value, value.value = next(self.properties, ("", ""))
+
+
+class Port(Item):
+    kind = "ports"
+    StartPortNameIteration, GetNextPortName = Item.start, Item.following
+    def Number(self, number): self.settings["name"] = str(number)
+    def SetImpedanceType(self, kind): assert kind == 1
+    def SetImpedance(self, value): self.sheet.ports[self.settings["name"]]["impedance"] = value
+
+
+class Task(Item):
+    kind = "tasks"
+    StartTaskNameIteration, GetNextTaskName = Item.start, Item.following
+    def SetProperty(self, name, value): self.settings[name] = value
+    def SetSweepData(self, low, high, samples): self.settings["samples"] = samples
+
+
+class Link:
+    def __init__(self, sheet): self.sheet = sheet
+    def Reset(self): self.ends = {}
+    def SetSourcePortFromBlockPort(self, block, port, reference): self.ends["source"] = (block, port)
+    def SetTargetPortFromBlockPort(self, block, port, reference): self.ends["target"] = (block, port)
+    def SetSourcePortFromExternalPort(self, port, reference): self.ends["source"] = port
+    def SetTargetPortFromExternalPort(self, port, reference): self.ends["target"] = port
+    def Create(self): self.sheet.links.append((self.ends["source"], self.ends["target"]))
+
+
+class Schematic:
+    def __init__(self): self.blocks, self.ports, self.tasks, self.links, self.runs = {}, {}, {}, [], 0
+    def Block(self): return Block(self)
+    def ExternalPort(self): return Port(self)
+    def SimulationTask(self): return Task(self)
+    def Link(self): return Link(self)
+    def UpdateResults(self): self.runs += 1
+
+    def TouchstoneExport(self, item, path, impedance):
+        if self.runs:
+            Path(path + ".s1p").write_text("# GHz S MA R 50\n2.4 0.1 0\n")
+        return self.runs > 0 and item.split("\\")[1] in self.tasks
+
+
 class Project:
     def __init__(self):
+        self.components, self.curves, self.install_path, self.optimizer = [], [], "", Optimizer(self)
         self.parameters, self.solids, self.materials, self.steps = {}, {}, [], []
         self.solved, self.solve_seconds, self.solve_result, self.accept = 0, 0, True, True
         self.selected = None
@@ -99,7 +240,12 @@ class Project:
     def GetNumberOfParameters(self): return len(self.parameters)
     def GetParameterName(self, i): return list(self.parameters)[i]
     def GetParameterSValue(self, i): return list(self.parameters.values())[i]
-    def GetParameterNValue(self, i): return 1.0
+    def GetParameterNValue(self, i):
+        try:
+            return float(self.GetParameterSValue(i))
+        except ValueError:
+            return 1.0
+
     def DoesParameterExist(self, name): return name in self.parameters
     def DoesProjectDependOnParameter(self, name): return any(name in macro for _, macro in self.steps)
     def RestoreParameterExpression(self, name): return self.parameters[name]
@@ -113,7 +259,14 @@ class Project:
             return False
         self.steps.append((caption, macro))
         found = dict(re.findall(r'\.(\w+) "([^"]*)"', macro))
-        if "Component" in found and ".Create" in macro:
+        if macro.startswith("Component.New"):
+            self.components.append(found["New"])
+        elif macro.startswith("Curve.NewCurve"):
+            self.curves.append(found["NewCurve"])
+        elif macro.startswith("Curve.DeleteCurve"):
+            self.curves.remove(found["DeleteCurve"])
+        elif "Component" in found and ".Create" in macro:
+            assert found["Component"] in self.components
             self.solids[f"{found['Component']}:{found['Name']}"] = found["Material"]
         elif macro.startswith("With Material"):
             self.materials.append(found["Name"])
@@ -137,14 +290,24 @@ class Project:
     def Material(self): return Materials(self)
     def Plot(self): return Plot()
     def FarfieldPlot(self): return Farfield()
+    def Component(self): return Names(self.components)
+    def Curve(self): return Curves(self.curves)
+    def Pick(self): return Pick()
+    def EigenmodeSolver(self): return Eigenmodes()
+    def Optimizer(self): return self.optimizer
+    def GetInstallPath(self): return self.install_path
+    path = "C:\\work\\antenna"
+    def GetProjectPath(self, kind): return self.path
     def ASCIIExport(self): return Writer()
     def TOUCHSTONE(self): return Touchstone()
     def Mesh(self): return Mesh()
 
 
 class App:
-    def __init__(self): self.project, self.quiet = Project(), []
+    def __init__(self): self.project, self.quiet, self.schematic = Project(), [], Schematic()
+    def ActiveDS(self): return self.schematic
     def NewMWS(self): return self.project
     def OpenFile(self, path): self.opened = path
-    def Active3D(self): return self.project
+    active = None  # set when the user activates another project
+    def Active3D(self): return self.active or self.project
     def SetQuietMode(self, on): self.quiet.append(on)

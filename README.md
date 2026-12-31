@@ -6,7 +6,8 @@ evaluate models in CST Studio Suite. It controls the CST installation on your ow
 > "Design a 2.4 GHz patch antenna on 1.6 mm FR4, show me the model, then tune the length until S1,1 is centred."
 
 **Status: early version.** The automated tests run against a simulated CST. The CST calls were checked against
-open-source CST projects, but this version has not yet been run against a real CST installation.
+the CST 2024 VBA reference and open-source CST projects (the schematic calls only against older documentation), but
+this version has not yet been run against a real CST installation.
 Run the [smoke test](#check-it-with-your-cst-version) first, and please report the result with your CST version.
 
 This is an independent project. It is not affiliated with or endorsed by Dassault Systèmes.
@@ -46,8 +47,9 @@ For Claude Desktop and other clients, add this to the MCP configuration:
 
 ## Check it with your CST version
 
-This builds a small patch antenna in CST, calling most of the tools, and prints `ok` or `FAIL` for each step.
-Use an existing, empty folder. `--solve` also runs the solver, which uses a license.
+This builds a small patch antenna in CST, then a second project that tries nearly all other tools, and prints `ok` or
+`FAIL` for each step. Use an existing, empty folder. `--solve` also solves, optimizes and stops the antenna, which uses
+a license. A `FAIL` in the second project can also mean that your license lacks that solver.
 
 ```powershell
 .venv\Scripts\python scripts\smoke_test.py C:\work\smoke --solve
@@ -59,23 +61,35 @@ Use an existing, empty folder. `--solve` also runs the solver, which uses a lice
 |---|---|
 | Project | `cst_status` `cst_new` `cst_open` `cst_attach` `cst_save` `cst_save_as` `cst_release` |
 | Parameters | `cst_parameters` `cst_set_parameter` `cst_delete_parameter` `cst_rebuild` |
-| Setup | `cst_units` `cst_frequency_range` `cst_boundary` `cst_background` `cst_solver_settings` `cst_mesh` `cst_mesh_info` |
-| Materials | `cst_materials` `cst_material` `cst_change_material` |
+| Setup | `cst_units` `cst_frequency_range` `cst_boundary` `cst_background` `cst_solver_settings` `cst_mesh` `cst_mesh_info` `cst_wcs` |
+| Materials | `cst_materials` `cst_material` `cst_change_material` `cst_library_materials` `cst_load_material` `cst_dispersive_material` |
 | Geometry | `cst_brick` `cst_cylinder` `cst_cone` `cst_sphere` `cst_torus` `cst_polygon` `cst_boolean` `cst_transform` `cst_solids` `cst_delete_solid` `cst_import_step` |
-| Ports and monitors | `cst_waveguide_port` `cst_discrete_port` `cst_delete_port` `cst_lumped_element` `cst_monitor` |
-| Solver | `cst_solve` `cst_job` `cst_sweep` |
-| Results | `cst_result_tree` `cst_result_1d` `cst_s_parameters` `cst_farfield` `cst_screenshot` `cst_export_ascii` `cst_export_touchstone` |
+| Curves | `cst_curves` `cst_curve_points` `cst_curve_ellipse` `cst_curve_arc` `cst_curve_formula` `cst_delete_curve` |
+| Solids from curves | `cst_extrude_curve` `cst_sweep_curve` `cst_loft` `cst_trace` `cst_revolve` |
+| Edges and walls | `cst_round_edges` `cst_chamfer_edges` `cst_shell` `cst_thicken_sheet` |
+| Ports and monitors | `cst_waveguide_port` `cst_discrete_port` `cst_delete_port` `cst_lumped_element` `cst_monitor` `cst_probe` |
+| Waves | `cst_plane_wave` `cst_unit_cell` |
+| Static fields | `cst_potential` `cst_magnet` `cst_coil` |
+| Heat and mechanics | `cst_heat_source` `cst_temperature_source` `cst_thermal_surface` `cst_thermal_boundary` `cst_thermal_losses` `cst_mechanical_load` |
+| Particles | `cst_particle_source` `cst_particle_settings` |
+| Solver | `cst_solve` `cst_job` `cst_stop` `cst_sweep` `cst_optimize` |
+| Results | `cst_result_tree` `cst_result_1d` `cst_s_parameters` `cst_farfield` `cst_farfield_cut` `cst_eigenmodes` `cst_screenshot` `cst_export_ascii` `cst_export_touchstone` |
+| Schematic | `cst_circuit` `cst_circuit_block` `cst_circuit_set` `cst_circuit_delete` `cst_circuit_port` `cst_circuit_connect` `cst_circuit_task` `cst_circuit_solve` `cst_circuit_export` |
 
 There is also a prompt, `design_patch_antenna`, that guides a complete patch design.
 
 Dimensions can be numbers or expressions with project parameters, such as `"-W/2"`. With expressions,
-`cst_set_parameter` and `cst_sweep` change the geometry.
+`cst_set_parameter`, `cst_sweep` and `cst_optimize` change the geometry.
 
 ## How long runs work
 
-`cst_solve` and `cst_sweep` return at once, and `cst_job` reports the state. While CST is solving, other commands
-are refused and not queued, so a client that times out and tries again cannot start a second simulation.
-To stop a run, use the CST window: CST accepts no other COM commands while it solves.
+`cst_solve`, `cst_sweep`, `cst_optimize` and `cst_circuit_solve` return at once, and `cst_job` reports the state. While
+CST is solving, other commands are refused and not queued, so a client that times out and tries again cannot start a
+second simulation.
+
+CST accepts no other COM commands while it solves. So `cst_stop` uses the Python library that comes with newer CST
+versions, from its installation folder. If that library is missing or does not support your Python version, `cst_stop`
+says so, and you can stop the run in the CST window.
 
 ## Safety
 
@@ -84,7 +98,7 @@ To stop a run, use the CST window: CST accepts no other COM commands while it so
 - Names, expressions and paths are checked before they become CST macros.
 - Tools that delete or combine parts of the model, save over the project file or start the solver are marked as
   destructive, so that clients can ask you first. Changing a parameter or a material assignment is not.
-  Keep that confirmation on for `cst_solve` and `cst_sweep`, which use your license.
+  Keep that confirmation on for `cst_solve`, `cst_sweep`, `cst_optimize` and `cst_circuit_solve`, which use your license.
 - CST projects can contain macros. Open only files that you trust.
 
 `cst_run_vba` runs any VBA code, for CST features without a tool of their own. VBA can also reach your files and
@@ -93,11 +107,14 @@ for the server.
 
 ## Limits
 
-- Only 3D (Microwave Studio) projects, one project at a time.
+- One 3D project at a time, with the schematic that belongs to it.
 - `cst_attach` works only if CST has registered its window with Windows, and if CST and the MCP client run with the
   same rights. If it finds nothing, use `cst_open`.
 - Far-field efficiencies are returned as CST reports them.
-- There are no tools for CST's own optimizer, for Design Studio schematics or for thermal and particle solvers.
+- The results of the static, thermal, mechanical and particle solvers have no tools of their own. Read their curves with
+  `cst_result_1d`, look at their fields with `cst_screenshot` and write them to a file with `cst_export_ascii`.
+- The optimizer works on S-parameters. For other goals, compare values with `cst_sweep`.
+- There are no tools for Cable Studio, PCB Studio and wakefield beam settings.
 
 ## Development
 

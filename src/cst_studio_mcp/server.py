@@ -6,68 +6,27 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from mcp.server import MCPServer
+import pywintypes
 from mcp.server.mcpserver import Image
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import __version__, results
-from .session import CSTError, Session, installations, invoke, invoke_bool
+from . import results
+from .core import (DESTRUCTIVE, READ, WRITE, AbsolutePath, Axis, Face, Name, Point, Range, Solid, Symmetry, Value,
+                   build, edit_solids, local_path, mcp, session, shape, written)
+from .session import CSTError, explain, installations, invoke, invoke_bool
 from .vba import InvalidInput, Macro, block, call, expression, identifier, join, span, text
-
-Value = Annotated[float | str, Field(description="Number in project units, or an expression with parameters, e.g. '-W/2'")]
-Range = Annotated[list[Value], Field(min_length=2, max_length=2, description="[min, max]. Equal limits make a sheet.")]
-Point = Annotated[list[Value], Field(min_length=3, max_length=3, description="[x, y, z]")]
-Axis = Literal["x", "y", "z"]
-Face = Literal["electric", "magnetic", "open", "expanded open", "periodic", "conducting wall", "unit cell"]
-Symmetry = Literal["none", "electric", "magnetic"]
-Name = Annotated[str, Field(description="New name: letters, digits and _")]
-Solid = Annotated[str, Field(description="Full solid name, 'component:solid'")]
-AbsolutePath = Annotated[str, Field(description="Absolute path on a local drive, e.g. C:\\work\\patch.cst")]
-
-READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
-WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
-DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
 
 SOLVERS = {"time domain": "HF Time Domain", "frequency domain": "HF Frequency Domain",
            "eigenmode": "HF Eigenmode", "integral equation": "HF IntegralEq",
-           "multilayer": "HF Multilayer", "asymptotic": "HF Asymptotic"}
+           "multilayer": "HF Multilayer", "asymptotic": "HF Asymptotic",
+           "electrostatic": "LF EStatic", "magnetostatic": "LF MStatic", "stationary current": "LF Stationary Current",
+           "low frequency": "LF Frequency Domain", "low frequency time domain": "LF Time Domain (MQS)",
+           "particle tracking": "PT Tracking", "particle in cell": "PT PIC", "wakefield": "PT Wakefields",
+           "thermal steady state": "Thermal Steady State", "thermal transient": "Thermal Transient",
+           "mechanics": "Mechanics"}
 
-mcp = MCPServer("CST Studio", version=__version__, instructions="""\
-Controls CST Studio Suite on this computer. Usual order: cst_new, cst_units, cst_set_parameter,
-cst_material, geometry, cst_frequency_range, cst_boundary, a port, cst_monitor, cst_save_as,
-cst_solve, cst_job until it is finished, cst_s_parameters, cst_farfield.
-Create parameters first and use their names in the geometry: only then do cst_set_parameter and
-cst_sweep change the model. Look at the model with cst_screenshot before solving. A solver run can take
-hours and uses a license, so ask the user first. Geometry changes make existing results invalid.""")
-
-session = Session()
 STATUS_TIMEOUT = 5
-
-
-async def build(caption: str, macro: Macro) -> str:
-    await session.run(caption, session.history, caption, macro)
-    return f"Done: {caption}"
-
-
-def local_path(path: str, *suffixes: str, existing: bool = False) -> Path:
-    p = Path(path)
-    if not p.is_absolute() or len(p.drive) != 2 or ":" in path[2:] or p.suffix.lower() not in suffixes:
-        raise InvalidInput(f"Use an absolute path on a local drive that ends in {' or '.join(suffixes)}.")
-    p = p.resolve()
-    if len(p.drive) != 2 or not p.parent.is_dir():
-        raise InvalidInput("The folder must exist on a local drive.")
-    if existing and not p.is_file():
-        raise InvalidInput(f"There is no file {p}.")
-    if not existing and p.exists():
-        raise InvalidInput(f"{p} already exists. Choose a new name.")
-    return p
-
-
-def written(path: Path) -> str:
-    if not path.is_file():
-        raise CSTError(f"CST reported no error but did not write {path}.")
-    return str(path)
 
 
 # --- project ----------------------------------------------------------------------------------
@@ -232,14 +191,22 @@ async def cst_background(epsilon: Value = 1.0, mu: Value = 1.0, x_space: Range =
 
 @mcp.tool(annotations=WRITE)
 async def cst_solver_settings(solver: Literal["time domain", "frequency domain", "eigenmode", "integral equation",
-                                              "multilayer", "asymptotic"] = "time domain",
-                              accuracy_db: Annotated[int | None, Field(ge=-120, le=-10, description="Time domain only: steady state limit, e.g. -40")] = None) -> str:
-    """Choose the solver that cst_solve runs, and the accuracy of the time domain solver."""
+                                              "multilayer", "asymptotic", "electrostatic", "magnetostatic",
+                                              "stationary current", "low frequency", "low frequency time domain",
+                                              "particle tracking", "particle in cell", "wakefield",
+                                              "thermal steady state", "thermal transient", "mechanics"] = "time domain",
+                              accuracy_db: Annotated[int | None, Field(ge=-120, le=-10, description="Time domain only: steady state limit, e.g. -40")] = None,
+                              modes: Annotated[int | None, Field(ge=1, le=1000, description="Eigenmode only: number of modes")] = None) -> str:
+    """Choose the solver that cst_solve runs, and its main setting."""
     if accuracy_db is not None and solver != "time domain":
         raise InvalidInput("accuracy_db applies only to the time domain solver.")
+    if modes is not None and solver != "eigenmode":
+        raise InvalidInput("modes applies only to the eigenmode solver.")
     macro = call("ChangeSolverType", SOLVERS[solver])
     if accuracy_db is not None:
         macro = join(macro, call("Solver.SteadyStateLimit", accuracy_db))
+    if modes is not None:
+        macro = join(macro, call("EigenmodeSolver.SetNumberOfModes", modes))
     return await build("define solver", macro)
 
 
@@ -280,10 +247,18 @@ async def cst_materials() -> list[str]:
 @mcp.tool(annotations=WRITE)
 async def cst_material(name: str, epsilon: Value = 1.0, mu: Value = 1.0, tan_d: Value = 0.0,
                        tan_d_frequency: Value | None = None, sigma: Value | None = None,
-                       lossy_metal: bool = False) -> str:
+                       lossy_metal: bool = False,
+                       thermal_conductivity: Annotated[Value | None, Field(description="W/(K m)")] = None,
+                       heat_capacity: Annotated[Value | None, Field(description="J/(K kg)")] = None,
+                       density: Annotated[Value | None, Field(description="kg/m^3")] = None,
+                       youngs_modulus: Annotated[Value | None, Field(description="GPa")] = None,
+                       poissons_ratio: Value | None = None,
+                       thermal_expansion: Annotated[Value | None, Field(description="1e-6/K")] = None) -> str:
     """Create a material. Dielectric: epsilon and tan_d (with the frequency it was measured at).
 
     Metal: lossy_metal=true and sigma in S/m, e.g. 5.8e7 for copper. Refuses if the name exists.
+    The thermal solvers need thermal_conductivity, the transient one also heat_capacity and density.
+    The mechanics solver needs youngs_modulus and poissons_ratio.
     """
     text(name)
     if lossy_metal and sigma is None:
@@ -301,6 +276,19 @@ async def cst_material(name: str, epsilon: Value = 1.0, mu: Value = 1.0, tan_d: 
     if tan_d != 0:
         steps += [("TanD", expression(tan_d)), ("TanDFreq", expression(tan_d_frequency)),
                   ("TanDGiven", True), ("TanDModel", "ConstTanD")]
+    if thermal_conductivity is not None:
+        steps += [("ThermalType", "Normal"), ("ThermalConductivity", expression(thermal_conductivity))]
+    if heat_capacity is not None:
+        steps.append(("SpecificHeat", expression(heat_capacity), "J/K/kg"))
+    if density is not None:
+        steps.append(("Rho", expression(density)))
+    if (youngs_modulus is None) != (poissons_ratio is None):
+        raise InvalidInput("Give youngs_modulus and poissons_ratio together.")
+    if youngs_modulus is not None:
+        steps += [("MechanicsType", "Isotropic"), ("YoungsModulus", expression(youngs_modulus)),
+                  ("PoissonsRatio", expression(poissons_ratio))]
+    if thermal_expansion is not None:
+        steps.append(("ThermalExpansionRate", expression(thermal_expansion)))
     macro = block("Material", *steps, ("Create",))
 
     def create() -> str:
@@ -312,21 +300,6 @@ async def cst_material(name: str, epsilon: Value = 1.0, mu: Value = 1.0, tan_d: 
 
 
 # --- geometry ---------------------------------------------------------------------------------
-
-
-async def shape(kind: str, name: str, component: str, material: str, *steps: tuple) -> str:
-    identifier(name)
-    identifier(component)
-    macro = block(kind, ("Reset",), ("Name", name), ("Component", component), ("Material", text(material)),
-                  *steps, ("Create",))
-    solid = f"{component}:{name}"
-
-    def create() -> str:
-        if invoke_bool(invoke(session.project, "Solid"), "DoesExist", solid):
-            raise CSTError(f"{solid} already exists. Delete it first or use another name.")
-        session.history(f"define {kind.lower()}: {solid}", macro)
-        return f"Created {solid}"
-    return await session.run(f"create {solid}", create)
 
 
 def axial(axis: Axis, center: list[Value], limits: list[Value]) -> list[tuple]:
@@ -389,15 +362,6 @@ async def cst_polygon(name: Name, points: Annotated[list[Annotated[list[Value], 
     return await shape("Extrude", name, component, material, ("Mode", "Pointlist"), ("Height", expression(height)),
                        ("Twist", 0), ("Taper", 0), ("Origin", *map(expression, origin)), ("Uvector", *u), ("Vvector", *v),
                        ("Point", *first), *(("LineTo", *point) for point in [*rest, first]))
-
-
-async def edit_solids(caption: str, macro: Macro, *solids: str) -> str:
-    def edit() -> str:
-        for solid in solids:
-            session.require_solid(solid)
-        session.history(caption, macro)
-        return f"Done: {caption}"
-    return await session.run(caption, edit)
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
@@ -543,12 +507,21 @@ async def cst_solve() -> dict[str, Any]:
 async def cst_job(wait_seconds: Annotated[int, Field(ge=0, le=50)] = 0) -> dict[str, Any]:
     """Show the solver run, the sweep or a call that has not finished. Can wait for its end.
 
-    A run is stopped in the CST window: CST accepts no other commands while it solves.
+    cst_stop ends a run early.
     """
     job = session.job  # another one may have replaced it when the wait ends
     if session.busy and wait_seconds:
         await asyncio.wait([asyncio.wrap_future(job.future)], timeout=wait_seconds)
     return session.job_status(job)
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def cst_stop() -> dict[str, Any]:
+    """Stop the solver run, sweep or optimization. The run loses what it has not finished.
+
+    Uses CST's own Python library, because CST accepts no other COM commands while it solves.
+    """
+    return await session.stop()
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
@@ -570,27 +543,35 @@ async def cst_sweep(parameter: Name, values: Annotated[list[float], Field(min_le
         rows = []
         try:
             for number, formula in enumerate(formulas, 1):
+                if session.stopping:
+                    break
                 session.progress = f"{number} of {len(formulas)}: {parameter} = {formula}"
                 row: dict[str, Any] = dict(value=float(formula))
                 try:
                     invoke(p, "StoreParameter", parameter, str(formula))
                     invoke(p, "Rebuild")
                     invoke(p, "RunSolver")
-                    found = results.s_parameter(session, result, threshold_db)
+                    found = results.s_parameter(session, result, threshold_db, results.CURRENT_RUN)
                     row |= dict(minimum=found["minimum"], bands_below_threshold=found["bands_below_threshold"])
-                except CSTError as error:  # this value failed, the next may work
-                    row["error"] = str(error)
+                except (CSTError, pywintypes.com_error) as error:  # this value failed, the next may work
+                    row["error"] = explain(error)
                 rows.append(row)
         finally:
-            invoke(p, "StoreParameter", parameter, original)
-            invoke(p, "Rebuild")
-        return dict(parameter=parameter, result=result, threshold_db=threshold_db, rows=rows, restored=original)
+            found = dict(parameter=parameter, result=result, threshold_db=threshold_db, rows=rows,
+                         stopped=session.stopping, restored=original)
+            try:
+                invoke(p, "StoreParameter", parameter, original)
+                invoke(p, "Rebuild")
+            except (CSTError, pywintypes.com_error) as error:  # the rows may be the result of hours
+                found |= dict(restored=None, restore_error=f"{parameter} should be {original} again. {explain(error)}")
+        return found
     session.require_project()
     return await session.start(f"sweep of {parameter}", sweep)
 
 
 # --- results ----------------------------------------------------------------------------------
 
+Quantity = Literal["directivity", "gain", "realized gain", "rcs"]
 Points = Annotated[int, Field(ge=2, le=5000, description="Longer curves are thinned to this many points")]
 
 
@@ -617,8 +598,11 @@ async def cst_s_parameters(item: str = "1D Results\\S-Parameters\\S1,1", thresho
 
 @mcp.tool(annotations=READ)
 async def cst_farfield(item: Annotated[str, Field(description="e.g. 'Farfields\\farfield (f=2.4) [1]'")],
-                       quantity: Literal["directivity", "gain", "realized gain"] = "directivity") -> dict[str, Any]:
-    """Read the maximum of a far field and its efficiencies. Needs a far field monitor before the solver run."""
+                       quantity: Quantity = "directivity") -> dict[str, Any]:
+    """Read the maximum of a far field and its efficiencies. Needs a far field monitor before the solver run.
+
+    quantity 'rcs' is the radar cross section after a run with cst_plane_wave: the maximum in dB, total_rcs in the unit of the plot.
+    """
     def read() -> dict[str, Any]:
         session.select(item)
         plot = invoke(session.project, "FarfieldPlot")
@@ -626,11 +610,65 @@ async def cst_farfield(item: Annotated[str, Field(description="e.g. 'Farfields\\
         invoke(plot, "SetPlotMode", quantity)
         invoke(plot, "SetScaleLinear", False)
         invoke(plot, "Plot")
-        return dict(item=item, quantity=quantity, maximum_db=invoke(plot, "Getmax"),
-                    radiation_efficiency=invoke(plot, "GetRadiationEfficiency"),
-                    total_efficiency=invoke(plot, "GetTotalEfficiency"))
+        found = dict(item=item, quantity=quantity, maximum_db=invoke(plot, "Getmax"))
+        if quantity == "rcs":
+            return found | dict(total_rcs=invoke(plot, "GetTotalRCS"))
+        return found | dict(radiation_efficiency=invoke(plot, "GetRadiationEfficiency"),
+                            total_efficiency=invoke(plot, "GetTotalEfficiency"))
     text(item)
     return await session.run("read far field", read)
+
+
+@mcp.tool(annotations=READ)
+async def cst_farfield_cut(item: str, fixed: Literal["phi", "theta"] = "phi",
+                           angle: Annotated[float, Field(ge=0, le=360, description="Value of the fixed angle in degrees")] = 0,
+                           quantity: Quantity = "directivity",
+                           step: Annotated[float, Field(ge=0.5, le=30, description="Degrees, a divisor of 180")] = 5,
+                           width_db: Annotated[float, Field(gt=0, le=40, description="Drop that defines the beam width")] = 3) -> dict[str, Any]:
+    """Read a far field pattern in one plane: main lobe, beam width, side lobes and the curve in dB.
+
+    With fixed phi, the angles 180 to 360 are the other half of the plane: theta = 360 - angle at phi + 180.
+    """
+    text(item)
+    if fixed == "theta" and angle > 180:
+        raise InvalidInput("theta goes from 0 to 180 degrees.")
+    if fixed == "theta" and angle in (0, 180):
+        raise InvalidInput("theta 0 and 180 are single directions, not planes. Use fixed='phi'.")
+    if abs(180 / step - round(180 / step)) > 1e-9:
+        raise InvalidInput("step must be a divisor of 180.")
+    angles = [i * step for i in range(round(360 / step) + 1)]
+    points = ([(a, angle) if a <= 180 else (360 - a, (angle + 180) % 360) for a in angles] if fixed == "phi"
+              else [(angle, a) for a in angles])
+
+    def read() -> dict[str, Any]:
+        session.select(item)
+        plot = invoke(session.project, "FarfieldPlot")
+        for method, *values in (("Reset",), ("Plottype", "polar"), ("Vary", "angle1" if fixed == "phi" else "angle2"),
+                                (fixed.capitalize(), angle), ("Step", step), ("SetPlotMode", quantity),
+                                ("SetScaleLinear", False), ("SetMainLobeThreshold", width_db), ("Plot",)):
+            invoke(plot, method, *values)
+        found = dict(item=item, quantity=quantity, fixed=f"{fixed} = {angle:g}",
+                     **{key: invoke(plot, method) for key, method in dict(
+                         main_lobe_direction="GetMainLobeDirection", beam_width="GetAngularWidthXdB",
+                         side_lobe_suppression_db="GetSideLobeSuppression", side_lobe_level_db="GetSideLobeLevel").items()})
+        for theta, phi in points:
+            invoke(plot, "AddListEvaluationPoint", theta, phi, 0, "spherical", "frequency", 0)
+        invoke(plot, "CalculateList", "")
+        values = list(invoke(plot, "GetList", "Spherical abs"))
+        if len(values) != len(angles):
+            raise CSTError(f"CST returned {len(values)} far field values for {len(angles)} directions.")
+        return found | dict(angles=angles, db=values)
+    return await session.run("read far field cut", read)
+
+
+@mcp.tool(annotations=READ)
+async def cst_eigenmodes() -> list[dict[str, float]]:
+    """Read the frequency in Hz and the Q factor of every mode the eigenmode solver found."""
+    def read() -> list[dict[str, float]]:
+        solver = invoke(session.project, "EigenmodeSolver")
+        return [dict(mode=n, frequency_hz=invoke(solver, "GetModeFrequencyInHz", n), q=invoke(solver, "GetModeQFactor", n))
+                for n in range(1, invoke(solver, "GetNumberOfModesCalculated") + 1)]
+    return await session.run("read eigenmodes", read)
 
 
 @mcp.tool(annotations=READ, structured_output=False)
@@ -648,7 +686,10 @@ async def cst_screenshot(item: Annotated[str, Field(description="Tree item to sh
             invoke(plot, "Update")
         with tempfile.TemporaryDirectory(prefix="cst-mcp-") as folder:
             file = Path(folder, "view.png")
-            invoke(plot, "StoreImage", str(file), width, height)
+            try:
+                invoke(plot, "ExportImage", str(file), width, height)
+            except (pywintypes.com_error, AttributeError):  # the name in older versions
+                invoke(plot, "StoreImage", str(file), width, height)
             return Path(written(file)).read_bytes()
     text(item)
     return Image(data=await session.run("screenshot", shoot), format="png")
@@ -713,6 +754,9 @@ async def cst_run_vba(caption: str, code: Annotated[str, Field(min_length=1, max
 
 if os.environ.get("CST_MCP_ALLOW_VBA") == "1":
     mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True))(cst_run_vba)
+
+
+from . import circuit, curves, optimizer, physics, waves  # noqa: E402,F401  importing them registers their tools
 
 
 @mcp.prompt()
