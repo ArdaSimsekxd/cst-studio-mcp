@@ -15,7 +15,7 @@ This is an independent project. It is not affiliated with or endorsed by Dassaul
 
 - Windows
 - CST Studio Suite with a valid license
-- Python 3.10 or newer
+- Python 3.11 or newer
 
 ## Install
 

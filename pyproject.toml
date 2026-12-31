@@ -9,7 +9,7 @@ description = "MCP server that lets AI assistants build, simulate and evaluate m
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["mcp", "cst", "cst-studio-suite", "antenna", "electromagnetics", "simulation"]
 classifiers = [
     "Operating System :: Microsoft :: Windows",
