@@ -9,8 +9,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2B4A73" alt="MIT license"></a>
 </p>
 
-An [MCP](https://modelcontextprotocol.io) server that connects Claude and other AI assistants to CST Studio Suite.
-Ask for a model, and the assistant builds it, simulates it and reads the results.
+An [MCP server](https://modelcontextprotocol.io) for CST Studio Suite. It lets Claude and other AI assistants design
+antennas, run RF and electromagnetic simulations, and read the results.
 
 > "Design a 2.4 GHz patch antenna on 1.6 mm FR4, then tune the length until S1,1 is centred."
 
