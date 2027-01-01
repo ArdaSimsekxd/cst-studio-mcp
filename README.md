@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/images/cover.png" alt="cst-studio-mcp. Describe a model in plain words. Your AI assistant builds it in CST. Drawing of a patch antenna with its radiation pattern.">
+  <img src="docs/images/cover.jpg" alt="cst-studio-mcp. Describe a model in plain words. Your AI assistant builds it in CST. A patch antenna with its radiation pattern.">
 </p>
 
 <p align="center">
   <a href="https://github.com/ArdaSimsekxd/cst-studio-mcp/actions/workflows/test.yml"><img src="https://github.com/ArdaSimsekxd/cst-studio-mcp/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Python-3.11+-0E4A3B" alt="Python 3.11 or newer">
-  <img src="https://img.shields.io/badge/Windows-only-0E4A3B" alt="Windows only">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-D08A4E" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/Python-3.11+-2B4A73" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/Windows-only-2B4A73" alt="Windows only">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2B4A73" alt="MIT license"></a>
 </p>
 
 An [MCP](https://modelcontextprotocol.io) server that connects Claude and other AI assistants to CST Studio Suite.
@@ -14,7 +14,9 @@ Ask for a model, and the assistant builds it, simulates it and reads the results
 
 > "Design a 2.4 GHz patch antenna on 1.6 mm FR4, then tune the length until S1,1 is centred."
 
-![You ask: "Tune the patch length for 2.4 GHz." The AI picks the tool and calls cst_optimize. CST does the work on your computer, with your own license.](docs/images/flow.png)
+![You ask for a 2.4 GHz patch antenna. The AI builds the model with the CST tools. CST compares patch lengths from 28 to 32 mm and finds that 30 mm fits 2.4 GHz.](docs/images/flow.jpg)
+
+<sub>The pictures on this page show what such models and results look like. They were made with Python, not with CST.</sub>
 
 > [!IMPORTANT]
 > This is an early version. Its tests pass against a simulated CST, but it has not been run on a real one yet.
@@ -24,16 +26,20 @@ Ask for a model, and the assistant builds it, simulates it and reads the results
 
 <table>
 <tr>
-<td width="25%" align="center" valign="top"><img src="docs/images/antennas.svg" width="72" alt=""><br><b>Antennas</b><br>Ports, far fields, S&#8209;parameters</td>
-<td width="25%" align="center" valign="top"><img src="docs/images/shapes.svg" width="72" alt=""><br><b>3D shapes</b><br>Solids, curves, horns, coils, STEP files</td>
-<td width="25%" align="center" valign="top"><img src="docs/images/circuits.svg" width="72" alt=""><br><b>Circuits</b><br>Schematics with R, L, C and Touchstone export</td>
-<td width="25%" align="center" valign="top"><img src="docs/images/cables.svg" width="72" alt=""><br><b>Cables</b><br>Wires, coax, bundles, SPICE export</td>
+<td width="50%" valign="top"><img src="docs/images/antennas.jpg" alt="Surface current on a patch antenna at 2.4 GHz"><br><b>Antennas</b><br>Ports, far fields, surface currents</td>
+<td width="50%" valign="top"><img src="docs/images/shapes.jpg" alt="Electric field of a wave that leaves a horn antenna"><br><b>3D shapes and waves</b><br>Solids, curves, horns, coils, STEP files</td>
 </tr>
 <tr>
-<td width="25%" align="center" valign="top"><img src="docs/images/boards.svg" width="72" alt=""><br><b>Circuit boards</b><br>Power integrity and design rules</td>
-<td width="25%" align="center" valign="top"><img src="docs/images/heat.svg" width="72" alt=""><br><b>Heat and force</b><br>Temperature, losses, mechanical loads</td>
-<td width="25%" align="center" valign="top"><img src="docs/images/particles.svg" width="72" alt=""><br><b>Particles</b><br>Beams, tracking, wakefields</td>
-<td width="25%" align="center" valign="top"><img src="docs/images/results.svg" width="72" alt=""><br><b>Results</b><br>Curves, field values, pictures, sweeps</td>
+<td width="50%" valign="top"><img src="docs/images/circuits.jpg" alt="Schematic of a band-pass filter with its S-parameters"><br><b>Circuits</b><br>Schematics and S-parameters, Touchstone export</td>
+<td width="50%" valign="top"><img src="docs/images/cables.jpg" alt="Cut-open cable harness with twisted pairs, coaxial cables and a braided shield"><br><b>Cables</b><br>Wires, coax, twisted pairs, SPICE export</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/boards.jpg" alt="Voltage drop on the supply plane of a circuit board"><br><b>Circuit boards</b><br>Power integrity and design rules</td>
+<td width="50%" valign="top"><img src="docs/images/heat.jpg" alt="Temperature in a heat sink on a hot chip"><br><b>Heat and force</b><br>Temperature, losses, mechanical loads</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/particles.jpg" alt="Electrons that gain energy in a cavity"><br><b>Particles</b><br>Beams, tracking, wakefields</td>
+<td width="50%" valign="top"><img src="docs/images/results.jpg" alt="Polar plot of a far field in two planes"><br><b>Results</b><br>Curves, field values, pictures, sweeps</td>
 </tr>
 </table>
 
@@ -105,4 +111,3 @@ The tests need Windows, but not CST.
 ## License
 
 [MIT](LICENSE). This is an independent project, not affiliated with or endorsed by Dassault Systèmes.
-The pictures are drawings, not CST output.
