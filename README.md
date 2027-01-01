@@ -1,25 +1,53 @@
-# cst-studio-mcp
+<p align="center">
+  <img src="docs/images/cover.jpg" alt="cst-studio-mcp. Describe a model in plain words. Your AI assistant builds it in CST. A patch antenna with its radiation pattern.">
+</p>
 
-An [MCP](https://modelcontextprotocol.io) server that lets AI assistants such as Claude build, simulate and
-evaluate models in CST Studio Suite. It controls the CST installation on your own computer through COM.
+<p align="center">
+  <a href="https://github.com/ArdaSimsekxd/cst-studio-mcp/actions/workflows/test.yml"><img src="https://github.com/ArdaSimsekxd/cst-studio-mcp/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
+  <img src="https://img.shields.io/badge/Python-3.11+-2B4A73" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/Windows-only-2B4A73" alt="Windows only">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2B4A73" alt="MIT license"></a>
+</p>
 
-> "Design a 2.4 GHz patch antenna on 1.6 mm FR4, show me the model, then tune the length until S1,1 is centred."
+An [MCP](https://modelcontextprotocol.io) server that connects Claude and other AI assistants to CST Studio Suite.
+Ask for a model, and the assistant builds it, simulates it and reads the results.
 
-**Status: early version.** The automated tests run against a simulated CST. The CST calls were checked against
-the CST 2024 VBA reference and open-source CST projects (the schematic calls only against older documentation, the
-cable calls against the 2022 and 2026 references, the board calls against CST's Python library of 2026), but this
-version has not yet been run against a real CST installation.
-Run the [smoke test](#check-it-with-your-cst-version) first, and please report the result with your CST version.
+> "Design a 2.4 GHz patch antenna on 1.6 mm FR4, then tune the length until S1,1 is centred."
 
-This is an independent project. It is not affiliated with or endorsed by Dassault Systèmes.
+![You ask for a 2.4 GHz patch antenna. The AI builds the model with the CST tools. CST compares patch lengths from 28 to 32 mm and finds that 30 mm fits 2.4 GHz.](docs/images/flow.jpg)
 
-## Requirements
+<sub>The pictures on this page show what such models and results look like. They were made with Python, not with CST.</sub>
 
-- Windows
-- CST Studio Suite with a valid license
-- Python 3.11 or newer
+> [!IMPORTANT]
+> This is an early version. Its tests pass against a simulated CST, but it has not been run on a real one yet.
+> Start with the [check](#check-your-cst-version), and please report what you see.
+
+## What it can do
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/antennas.jpg" alt="Surface current on a patch antenna at 2.4 GHz"><br><b>Antennas</b><br>Ports, far fields, surface currents</td>
+<td width="50%" valign="top"><img src="docs/images/shapes.jpg" alt="Electric field of a wave that leaves a horn antenna"><br><b>3D shapes and waves</b><br>Solids, curves, horns, coils, STEP files</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/circuits.jpg" alt="Schematic of a band-pass filter with its S-parameters"><br><b>Circuits</b><br>Schematics and S-parameters, Touchstone export</td>
+<td width="50%" valign="top"><img src="docs/images/cables.jpg" alt="Cut-open cable harness with twisted pairs, coaxial cables and a braided shield"><br><b>Cables</b><br>Wires, coax, twisted pairs, SPICE export</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/boards.jpg" alt="Voltage drop on the supply plane of a circuit board"><br><b>Circuit boards</b><br>Power integrity and design rules</td>
+<td width="50%" valign="top"><img src="docs/images/heat.jpg" alt="Temperature in a heat sink on a hot chip"><br><b>Heat and force</b><br>Temperature, losses, mechanical loads</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/particles.jpg" alt="Electrons that gain energy in a cavity"><br><b>Particles</b><br>Beams, tracking, wakefields</td>
+<td width="50%" valign="top"><img src="docs/images/results.jpg" alt="Polar plot of a far field in two planes"><br><b>Results</b><br>Curves, field values, pictures, sweeps</td>
+</tr>
+</table>
+
+There are 124 tools. See the [full list](docs/tools.md).
 
 ## Install
+
+You need Windows, Python 3.11 or newer, and CST Studio Suite with a license.
 
 ```powershell
 git clone https://github.com/ArdaSimsekxd/cst-studio-mcp.git
@@ -28,13 +56,16 @@ python -m venv .venv
 .venv\Scripts\pip install .
 ```
 
-For Claude Code:
+Then connect it to Claude Code:
 
 ```powershell
 claude mcp add cst-studio -- C:\path\to\cst-studio-mcp\.venv\Scripts\cst-studio-mcp.exe
 ```
 
-For Claude Desktop and other clients, add this to the MCP configuration:
+<details>
+<summary>Claude Desktop and other clients</summary>
+
+Add this to the MCP configuration:
 
 ```json
 {
@@ -46,101 +77,27 @@ For Claude Desktop and other clients, add this to the MCP configuration:
 }
 ```
 
-## Check it with your CST version
+</details>
 
-This builds a small patch antenna in CST, then projects that try nearly all other tools, and prints `ok` or `FAIL` for
-each step. Use an existing, empty folder. `--solve` also runs solvers, which uses a license. A `FAIL` after the antenna
-can also mean that your license lacks that module. To test the board tools too, add `--board C:\path\to\board.brd`.
+## Check your CST version
+
+This builds a small antenna in CST, tries nearly all other tools, and prints `ok` or `FAIL` for each step.
+Use an existing, empty folder.
 
 ```powershell
 .venv\Scripts\python scripts\smoke_test.py C:\work\smoke --solve
 ```
 
-## Tools
+`--solve` also runs solvers, which uses your license. Add `--board C:\path\to\board.brd` to test the board tools.
+A `FAIL` after the antenna can also mean that your license lacks that module.
 
-| Area | Tools |
-|---|---|
-| Project | `cst_status` `cst_new` `cst_open` `cst_attach` `cst_save` `cst_save_as` `cst_release` |
-| Parameters | `cst_parameters` `cst_set_parameter` `cst_delete_parameter` `cst_rebuild` |
-| Setup | `cst_units` `cst_frequency_range` `cst_boundary` `cst_background` `cst_solver_settings` `cst_mesh` `cst_mesh_info` `cst_wcs` |
-| Materials | `cst_materials` `cst_material` `cst_change_material` `cst_library_materials` `cst_load_material` `cst_dispersive_material` |
-| Geometry | `cst_brick` `cst_cylinder` `cst_cone` `cst_sphere` `cst_torus` `cst_polygon` `cst_boolean` `cst_transform` `cst_solids` `cst_delete_solid` `cst_import_step` |
-| Curves | `cst_curves` `cst_curve_points` `cst_curve_ellipse` `cst_curve_arc` `cst_curve_formula` `cst_delete_curve` |
-| Solids from curves | `cst_extrude_curve` `cst_sweep_curve` `cst_loft` `cst_trace` `cst_revolve` |
-| Edges and walls | `cst_round_edges` `cst_chamfer_edges` `cst_shell` `cst_thicken_sheet` |
-| Ports and monitors | `cst_waveguide_port` `cst_discrete_port` `cst_delete_port` `cst_lumped_element` `cst_monitor` `cst_probe` |
-| Waves | `cst_plane_wave` `cst_unit_cell` |
-| Static fields | `cst_potential` `cst_magnet` `cst_coil` |
-| Heat and mechanics | `cst_heat_source` `cst_temperature_source` `cst_thermal_surface` `cst_thermal_boundary` `cst_thermal_losses` `cst_mechanical_load` |
-| Particles and wakefields | `cst_particle_source` `cst_particle_settings` `cst_particle_beam` `cst_wake_impedance` |
-| Solver | `cst_solve` `cst_job` `cst_stop` `cst_sweep` `cst_optimize` |
-| Results | `cst_result_tree` `cst_result_1d` `cst_s_parameters` `cst_farfield` `cst_farfield_cut` `cst_eigenmodes` `cst_screenshot` `cst_export_ascii` `cst_export_touchstone` |
-| Field values | `cst_field_points` `cst_field_extremes` `cst_field_along_curve` `cst_face` `cst_field_on_face` |
-| Schematic | `cst_circuit` `cst_circuit_block` `cst_circuit_set` `cst_circuit_delete` `cst_circuit_port` `cst_circuit_connect` `cst_circuit_task` `cst_circuit_solve` `cst_circuit_export` |
-| Cable Studio | `cst_cables` `cst_cable_material` `cst_cable_wire` `cst_cable_coax` `cst_cable_nodes` `cst_cable_bundle` `cst_cable_from_curve` `cst_cable_ground` `cst_cable_delete` `cst_cable_import` |
-| Cable calculation | `cst_cable_settings` `cst_cable_solve` `cst_cable_export` `cst_cable_impedance` |
-| PCB Studio | `cst_pcb_new` `cst_pcb_info` `cst_pcb_fix_stackup` `cst_pcb_part` `cst_pcb_assign` `cst_pcb_power_integrity` `cst_pcb_solve` `cst_pcb_results` `cst_pcb_check_rules` |
-| Board in 3D | `cst_import_pcb` |
+## Good to know
 
-There is also a prompt, `design_patch_antenna`, that guides a complete patch design.
-
-Dimensions can be numbers or expressions with project parameters, such as `"-W/2"`. With expressions,
-`cst_set_parameter`, `cst_sweep` and `cst_optimize` change the geometry.
-
-### Cables
-
-Start with `cst_new` and `kind="cable"`. Set nodes, define cable types and lay them along the nodes as a bundle.
-`cst_cable_solve` builds the transmission line model. Its cable ends then appear in the schematic, where the
-`cst_circuit` tools add loads and sources. `cst_cable_export` writes the model as a SPICE circuit.
-
-### Boards
-
-The `cst_pcb` tools work on a PCB Studio project, which has its own file and CST window. Pass its path to each of them.
-They save the project after each change, including changes that you made in the CST window. `cst_import_pcb` puts a
-layout into the open 3D project instead. All of them use the Python library that comes with CST.
-
-## How long runs work
-
-`cst_solve`, `cst_sweep`, `cst_optimize`, `cst_circuit_solve`, `cst_cable_solve` and `cst_pcb_solve` return at once, and
-`cst_job` reports the state. While CST is solving, other commands are refused and not queued, so a client that times out
-and tries again cannot start a second simulation.
-
-CST accepts no other COM commands while it solves. So `cst_stop` uses the Python library that comes with newer CST
-versions, from its installation folder. If that library is missing or does not work, `cst_stop` says so, and you can stop
-the run in the CST window. It cannot stop `cst_cable_solve`. For the board tools it only ends the waiting: stop the solver
-itself in the CST window.
-
-## Safety
-
-- Files are never overwritten, except by `cst_save`, which saves the open project, and by the `cst_pcb` tools, which save
-  their project after each change.
-- The server never closes your CST window. `cst_release` disconnects and leaves it open. The board tools close only a
-  window that they have just opened themselves, if the project in it could not be made or opened.
-- Names, expressions and paths are checked before they become CST macros.
-- Tools that delete or combine parts of the model, save over the project file or start the solver are marked as
-  destructive, so that clients can ask you first. Changing a parameter or a material assignment is not.
-  Keep that confirmation on for the tools that start a solver (listed above), because they use your license.
+- Existing files stay as they are. Only `cst_save` and the board tools replace one: the project that they work on.
+- Solver runs use your license. Keep your client's confirmation on for them.
 - CST projects can contain macros. Open only files that you trust.
 
-`cst_run_vba` runs any VBA code, for CST features without a tool of their own. VBA can also reach your files and
-start programs, so this tool is off by default. To turn it on, set the environment variable `CST_MCP_ALLOW_VBA=1`
-for the server.
-
-## Limits
-
-- One 3D or cable project at a time, with the schematic that belongs to it.
-- `cst_attach` works only if CST has registered its window with Windows, and if CST and the MCP client run with the
-  same rights. If it finds nothing, use `cst_open`.
-- Far-field efficiencies are returned as CST reports them.
-- The field value tools read any 2D or 3D field, such as the electric field, the temperature or the stress, in the units
-  that CST uses. They do not read particle trajectories: write those to a file with `cst_export_ascii`.
-- Draw curves and faces for field values before the solver run. A later change of the model can delete the results.
-- The optimizer works on S-parameters. For other goals, compare values with `cst_sweep`.
-- Wakefield: the length of the calculated wake has no documented command. Set it in CST, in the settings of the
-  wakefield solver, if the default does not fit.
-- Cables: there are no tools for connectors, junctions, cable groups and current monitors.
-- Boards: there are tools for power integrity and the rule check. Set up signal integrity in CST. Board files can only
-  be read, not drawn.
+The [guide](docs/guide.md) covers cables, boards, long runs, safety and limits.
 
 ## Development
 
@@ -149,8 +106,8 @@ pip install -e .[dev]
 pytest
 ```
 
-The tests do not need CST, but they need Windows.
+The tests need Windows, but not CST.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). This is an independent project, not affiliated with or endorsed by Dassault Systèmes.
