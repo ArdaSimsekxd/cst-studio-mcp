@@ -1,7 +1,8 @@
-"""Checks the server against your CST version: a 2.4 GHz patch antenna, then a project that uses the other tools.
+"""Checks the server against your CST version: a 2.4 GHz patch antenna, then projects that use the other tools.
 
-    python scripts/smoke_test.py C:\\work\\smoke           builds and saves both, takes pictures
+    python scripts/smoke_test.py C:\\work\\smoke           builds and saves them, takes pictures
     python scripts/smoke_test.py C:\\work\\smoke --solve   also solves, stops and optimizes the antenna (uses a license)
+    python scripts/smoke_test.py C:\\work\\smoke --board C:\\work\\board.brd   also tests the PCB tools with that board
 
 The second project makes no physical sense. A FAIL there can also mean that your license lacks a module.
 
@@ -109,11 +110,41 @@ OTHERS = [
        "particle tracking", "time domain")),
 ]
 
+CABLES = [
+    ("cst_release", {}),
+    ("cst_new", dict(kind="cable")),
+    ("cst_units", {}),
+    ("cst_frequency_range", dict(minimum=0, maximum=0.1)),
+    ("cst_brick", dict(name="ground", x=[0, 600], y=[-100, 300], z=[-1, 0])),
+    ("cst_cable_material", dict(name="PVC", epsilon=3.5, tan_d=0.02)),
+    ("cst_cable_wire", dict(name="wire", insulator="PVC")),
+    ("cst_cable_wire", dict(name="pair", kind="twisted", lay=20)),
+    ("cst_cable_wire", dict(name="flat", kind="ribbon", wires=4)),
+    ("cst_cable_coax", dict(name="coax")),
+    ("cst_cable_nodes", dict(nodes=dict(N1=[0, 0, 10], N2=[300, 0, 10], N3=[600, 200, 10]))),
+    ("cst_cable_bundle", dict(name="harness", nodes=["N1", "N2", "N3"], cables=[dict(cable="wire"), dict(cable="pair"), dict(cable="coax")])),
+    ("cst_cable_ground", dict(nodes=dict(N1=True))),
+    ("cst_cable_settings", {}),
+    ("cst_cables", {}),
+]
+WAKEFIELD = [
+    ("cst_release", {}),
+    ("cst_new", dict(kind="particle")),
+    ("cst_units", {}),
+    ("cst_frequency_range", dict(minimum=0, maximum=10)),
+    ("cst_background", {}),
+    ("cst_boundary", {}),
+    ("cst_cylinder", dict(name="pipe", radius=20, inner_radius=10, limits=[-50, 50])),
+    ("cst_particle_beam", dict(name="bunch", sigma=10)),
+    ("cst_solver_settings", dict(solver="wakefield")),
+]
+
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--solve", action="store_true")
+    parser.add_argument("--board", type=lambda p: Path(p).resolve(strict=True), help="a board file, to test the PCB tools")
     options = parser.parse_args()
     if any(options.folder.glob("smoke*")):
         raise SystemExit(f"{options.folder} has files of an earlier run. Use an empty folder.")
@@ -170,6 +201,29 @@ async def main() -> None:
             await step(tool, arguments)
         await step("cst_save_as", dict(path=str(options.folder / "smoke_tools.cst")))
         await step("cst_screenshot", {})
+        for tool, arguments in CABLES:
+            await step(tool, arguments)
+        await step("cst_save_as", dict(path=str(options.folder / "smoke_cables.cst")))
+        if options.solve:
+            await step("cst_cable_impedance", dict(segment="N1 - N2", folder=str(options.folder / "smoke_impedance"), samples=10))
+            await step("cst_cable_solve", {})
+            await finish()
+            await step("cst_cable_export", dict(path=str(options.folder / "smoke_cables.lib")))
+            await step("cst_circuit", {})
+        for tool, arguments in WAKEFIELD:
+            await step(tool, arguments)
+        await step("cst_save_as", dict(path=str(options.folder / "smoke_wakefield.cst")))
+        if options.solve:
+            await step("cst_solve", {})
+            await finish()
+            await step("cst_wake_impedance", dict(name="Z", beam="bunch", minimum=0, maximum=1e10))
+            await step("cst_result_tree", {})
+        if options.board:
+            project = str(options.folder / "smoke_board.cst")
+            await step("cst_pcb_new", dict(project=project, layout=str(options.board)))
+            await step("cst_pcb_info", dict(project=project, limit=3))
+            await step("cst_pcb_part", dict(project=project, name="C_smoke", kind="C", farads=1e-7, ohms=0.01, henries=5e-10))
+            await step("cst_pcb_check_rules", dict(project=project))
         await step("cst_release", {})
     raise SystemExit(f"Failed: {', '.join(failed)}" if failed else 0)
 

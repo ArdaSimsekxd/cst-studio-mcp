@@ -26,6 +26,8 @@ SOLVERS = {"time domain": "HF Time Domain", "frequency domain": "HF Frequency Do
            "thermal steady state": "Thermal Steady State", "thermal transient": "Thermal Transient",
            "mechanics": "Mechanics"}
 
+PROJECTS = {"microwave": "NewMWS", "particle": "NewPS", "cable": "NewCS"}
+
 STATUS_TIMEOUT = 5
 
 
@@ -45,9 +47,10 @@ async def cst_status() -> dict[str, Any]:
 
 
 @mcp.tool(annotations=WRITE)
-async def cst_new(version: Annotated[str, Field(description="Year, e.g. 2025. Default: newest")] = "") -> dict[str, Any]:
-    """Start CST and create an empty Microwave Studio project."""
-    return await session.run("start CST with a new project", session.connect, "new", version)
+async def cst_new(version: Annotated[str, Field(description="Year, e.g. 2025. Default: newest")] = "",
+                  kind: Literal["microwave", "particle", "cable"] = "microwave") -> dict[str, Any]:
+    """Start CST and create an empty 3D project. Take cable for the cst_cable tools."""
+    return await session.run("start CST with a new project", session.connect, "new", version, None, PROJECTS[kind])
 
 
 @mcp.tool(annotations=WRITE)
@@ -519,6 +522,8 @@ async def cst_job(wait_seconds: Annotated[int, Field(ge=0, le=50)] = 0) -> dict[
 async def cst_stop() -> dict[str, Any]:
     """Stop the solver run, sweep or optimization. The run loses what it has not finished.
 
+    Of the cst_pcb tools it only ends the waiting: the user has to stop the solver in the CST window.
+
     Uses CST's own Python library, because CST accepts no other COM commands while it solves.
     """
     return await session.stop()
@@ -756,7 +761,7 @@ if os.environ.get("CST_MCP_ALLOW_VBA") == "1":
     mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True))(cst_run_vba)
 
 
-from . import circuit, curves, fields, optimizer, physics, waves  # noqa: E402,F401  importing them registers their tools
+from . import cable, circuit, curves, fields, optimizer, pcb, physics, waves  # noqa: E402,F401  importing them registers their tools
 
 
 @mcp.prompt()

@@ -1,8 +1,11 @@
 import asyncio
 import os
+import json
 import re
+import shutil
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import pywintypes
@@ -180,6 +183,20 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
     use("cst_particle_source", name="point", energy_ev=1000, current=0.01)
     use("cst_particle_source", name="disk", energy_ev=1000, current=0.01, radius=2)
     use("cst_particle_settings", magnetostatic=True, simulation_time=5)
+    use("cst_set_parameter", name="a", value=100)
+    use("cst_particle_beam", name="bunch", sigma="a", charge=1e-9, direction="-x", lines_per_sigma=10, beta=0.9)
+    use("cst_cable_nodes", nodes=dict(N1=[0, 0, 10], N2=["a", 0, 10], N3=[200, 100, 10]))
+    use("cst_cable_material", name="Tin", conductivity=8.7e6)
+    use("cst_cable_material", name="PVC", epsilon=3.5, tan_d=0.02)
+    use("cst_cable_wire", name="wire", conductor="Tin", insulator="PVC")
+    use("cst_cable_wire", name="pair", kind="twisted", lay=20)
+    use("cst_cable_wire", name="flat", kind="ribbon", wires=10)
+    use("cst_cable_coax", name="RG", screen="simple")
+    use("cst_cable_bundle", name="B1", nodes=["N1", "N2", "N3"], cables=[dict(cable="wire"), dict(cable="RG", name="antenna", x=2)])
+    use("cst_cable_from_curve", name="B2", curve="curve1:line")
+    use("cst_cable_ground", nodes=dict(N1=True, N3=False))
+    use("cst_cable_settings", modal_models=True)
+    use("cst_cable_delete", kind="bundle", name="B1")
     use("cst_delete_curve", curve="curve1")
     macros = dict(cst.project.steps)
     assert macros["define curve analyticalcurve: curve1:helix"].count("cos(t)") == 1
@@ -187,6 +204,11 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
     assert macros["define rotate: component1:lens"].count(".LineTo") == 3
     assert macros["chamfer edges of: component1:post"].endswith('Solid.ChamferEdge "0.2", "45", "False", "3"')
     assert '.UseValue "False", "False", "True"' in macros["define traction: pull"]
+    assert '.BeamDir "-1", "0", "0"' in macros["define particle beam: bunch"]
+    bundle = macros["define cable bundle: B1"]
+    assert bundle.count('"CSTrace$Trace_1"') == 3 and '.AddInputName "CSCoaxialCable", "B1$antenna$CableTypeId", "RG"' in bundle
+    assert '.AddStringArgument "B1$wire_1$CableType", "CSSingleWire"' in bundle
+    assert '.AddStringArgument "N3", "false"' in macros["set grounded cable nodes"]
     assert '.Zmin "electric"' in macros["define unit cell"] and '.Port "Zmin"' not in macros["define unit cell"]
     assert macros["define frequency range"] == 'Solver.FrequencyRange "2", "3"'
     assert macros["boolean subtract: component1:a, component1:b"] == 'Solid.Subtract "component1:a", "component1:b"'
@@ -198,6 +220,175 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
         assert len(re.findall("^With ", macro, re.M)) == macro.count("End With")
         for line in macro.splitlines():
             assert re.fullmatch(r'(With \w+|End With|\s*[.\w]+( "[^"]*"(, "[^"]*")*)?)', line), line
+
+
+# --- wakefield, cables and boards
+
+
+def test_wake_impedance(cst):
+    request = dict(name="Z", beam="bunch", minimum=0, maximum=2e9, rolloff=0.2)
+    with pytest.raises(RuntimeError, match="Run the wakefield solver first"):
+        use("cst_wake_impedance", **request)
+    cst.project.solved = 1
+    use("cst_wake_impedance", **request)
+    assert ("FilterParameter", 1, 0.2) in cst.project.wake.calls and cst.project.wake.calls[-1] == ("Calculate", "ImpedanceSpectrum")
+
+
+def lay_cable():
+    use("cst_cable_nodes", nodes=dict(N1=[0, 0, 0], N2=[9, 0, 0]))
+    use("cst_cable_wire", name="wire")
+    return use("cst_cable_bundle", name="B", nodes=["N1", "N2"], cables=[dict(cable="wire")])
+
+
+def test_cables_are_listed_and_segments_are_shared(cst):
+    lay_cable()
+    use("cst_cable_bundle", name="back", nodes=["N2", "N1"], cables=[dict(cable="wire")])
+    found = use("cst_cables")
+    assert found["segments"] == {"N1 - N2": 100.0} and found["bundles"] == ["B", "back"] and found["signals"] == []
+    assert found["nodes"]["N1"] == [1, 2, 3] and found["cable_types"]["SingleWire"] == ["wire"]
+
+
+@pytest.mark.parametrize("change, message", [
+    (dict(nodes=["N1", "N9"]), "no cable node N9"), (dict(cables=[dict(cable="rope")]), "no cable type 'rope'"),
+    (dict(nodes=["N1", "N2", "N1"]), "twice"), (dict(cables=[dict(cable="wire", x="gap")], random=False), "parameters first"),
+    (dict(cables=[dict(cable="wire", name="C")]), "different names"), (dict(nodes=["N1", "N2$x"]), "must not contain")])
+def test_refused_bundle_changes_nothing(cst, change, message):
+    use("cst_cable_nodes", nodes=dict(N1=[0, 0, 0], N2=[9, 0, 0]))
+    use("cst_cable_wire", name="wire")
+    before = len(cst.project.steps)
+    with pytest.raises(RuntimeError, match=message):
+        use("cst_cable_bundle", **dict(name="C", nodes=["N1", "N2"], cables=[dict(cable="wire")]) | change)
+    assert len(cst.project.steps) == before
+
+
+def test_refused_node_changes_no_other_node(cst):
+    with pytest.raises(RuntimeError, match="parameters first"):
+        use("cst_cable_nodes", nodes=dict(N1=[0, 0, 0], N2=["gap", 0, 0]))
+    assert cst.project.steps == []
+
+
+def test_cable_materials_must_exist(cst):
+    with pytest.raises(RuntimeError, match="no cable material Gold"):
+        use("cst_cable_wire", name="wire", conductor="Gold")
+
+
+def test_cable_model_impedance_and_export(cst, tmp_path):
+    lay_cable()
+    use("cst_cable_solve")
+    assert finish_job()["state"] == "finished"
+    assert cst.project.cables.done[-1] == ("Run2D_TL", {"RefreshSelection": "true", "Asynchronous": "false"})
+    library = tmp_path / "cable.lib"
+    assert use("cst_cable_export", path=str(library)) == str(library)
+    with pytest.raises(RuntimeError, match="already exists"):
+        use("cst_cable_export", path=str(library))
+    request = dict(segment="N1 - N2", folder=str(tmp_path / "impedance"), maximum=2e9)
+    assert use("cst_cable_impedance", **request)["files"] == [str(tmp_path / "impedance" / "modes.csv")]
+    assert cst.project.cables.arguments["MaximumFrequency"] == "2000000000"
+    with pytest.raises(RuntimeError, match="already exists"):
+        use("cst_cable_impedance", **request)
+
+
+def test_cable_import_knows_the_format(cst, tmp_path):
+    (tmp_path / "car.kbl").write_text("<kbl/>")
+    use("cst_cable_import", path=str(tmp_path / "car.kbl"))
+    assert '.AddStringArgument "Type", "KBL"' in cst.project.steps[-1][1]
+
+
+def test_cable_project(cst):
+    use("cst_release")
+    use("cst_new", kind="cable")
+    assert cst.kind == "cable"
+
+
+@pytest.fixture
+def board(cst, monkeypatch, tmp_path):
+    """A PCB Studio project, made by the real worker with a stand-in for CST's Python library."""
+    shutil.copytree(Path(__file__).parent / "fake_library", tmp_path / "AMD64" / "python_cst_libraries")
+    monkeypatch.setattr(session_module, "installations", lambda: {"2025": dict(exe=str(tmp_path / "CST.exe"), installed=True)})
+    (tmp_path / "board.brd").write_text("layout")
+    project = tmp_path / "board.v1.cst"
+    found = use("cst_pcb_new", project=str(project), layout=str(tmp_path / "board.brd"))
+    assert found["layers"] == ["TOP", "GND_1", "BOTTOM"] and found["components_found"] == 2
+    assert {path.name for path in tmp_path.iterdir()} == {"AMD64", "board.brd", "board.v1.cst"}
+    return project
+
+
+def test_board_from_parts_to_impedance(board):
+    path, saved = str(board), lambda: json.loads(board.read_text())
+    assert use("cst_pcb_fix_stackup", project=path) == dict(problems_left=[])
+    use("cst_pcb_part", project=path, name="C_100n", kind="C", farads=1e-7, ohms=0.01, henries=5e-10)
+    use("cst_pcb_assign", project=path, parts=dict(C3="C_100n"), mounted=dict(U1=False))
+    assert saved()["library"] == {"C_100n": ["C", 0.01, 5e-10, 1e-7]}
+    found = use("cst_pcb_info", project=path, search="c3")["components"]
+    assert found == [dict(name="C3", part="C_100n", mounted=True, pins={"1": "VCC", "2": "GND"}, pins_found=2)]
+    use("cst_pcb_solve", project=path)
+    assert "No ports are defined" in finish_job()["error"]
+    use("cst_pcb_power_integrity", project=path, ports=[dict(component="U1", pin="1")], reference_layers=["GND_1"])
+    assert saved()["pi"] == dict(ports=[dict(comp="U1", pin1="1", pin2=None)], fmax=[2e9, ""], layers=["GND_1"])
+    use("cst_pcb_solve", project=path)
+    [item] = finish_job()["result"]["items"]
+    curve = use("cst_pcb_results", project=path, item=item, max_points=2)
+    assert curve["x"] == [1, 3] and curve["yim"] == [1, 3] and curve["total_points"] == 3
+    report = board.with_name("rules.xls")
+    assert use("cst_pcb_check_rules", project=path, report=str(report)) == dict(violations=3, report=str(report))
+
+
+@pytest.mark.parametrize("tool, arguments, message", [
+    ("cst_pcb_assign", dict(parts=dict(C9="x")), "no components C9"), ("cst_pcb_assign", {}, "Give parts"),
+    ("cst_pcb_power_integrity", dict(ports=[dict(component="U9", pin="1")]), "no component U9"),
+    ("cst_pcb_power_integrity", dict(ports=[dict(component="U1", pin="1")], reference_layers=["L7"]), "no layers L7"),
+    ("cst_pcb_part", dict(name="C", kind="C"), "either values or a model")])
+def test_wrong_board_requests_change_nothing(board, tool, arguments, message):
+    before = board.read_text()
+    with pytest.raises(RuntimeError, match=message):
+        use(tool, project=str(board), **arguments)
+    assert board.read_text() == before
+
+
+def test_stop_ends_the_wait_for_a_board(board):
+    use("cst_pcb_power_integrity", project=str(board), ports=[dict(component="U1", pin="1")])
+    use("cst_pcb_part", project=str(board), name="jumper", kind="R", ohms=0)
+    use("cst_pcb_solve", project=str(board), solver="3dfefd")
+    time.sleep(1)
+    job = use("cst_stop")
+    assert job["state"] == "failed" and "CST can still be working" in job["error"]
+    assert use("cst_pcb_info", project=str(board))["active_solver"] == "pi"
+
+
+def test_broken_board_leaves_no_window_and_no_file(board, tmp_path):
+    (tmp_path / "broken.brd").write_text("broken")
+    with pytest.raises(RuntimeError, match="bad board"):
+        use("cst_pcb_new", project=str(tmp_path / "new.cst"), layout=str(tmp_path / "broken.brd"))
+    assert (tmp_path / "AMD64" / "python_cst_libraries" / "closed.txt").exists() and not (tmp_path / "new.cst").exists()
+
+
+def test_board_into_the_3d_project(board, cst, tmp_path):
+    request = dict(layout=str(tmp_path / "board.brd"), nets=["VCC"], ports=[dict(component="U1", pin="1")], reference_nets=["GND"])
+    with pytest.raises(RuntimeError, match="cst_save_as first"):
+        use("cst_import_pcb", **request)
+    model = tmp_path / "antenna.cst"
+    use("cst_save_as", path=str(model))
+    model.write_text('{"microwave": true}')
+    cst.project.path = str(model)[:-4]
+    (tmp_path / "AMD64" / "python_cst_libraries" / "open.txt").write_text(str(model))
+    assert use("cst_import_pcb", **request)["ports"] == 1
+    assert json.loads(model.read_text())["imported"] == dict(nets=["GND", "VCC"], ports=[dict(pin="1", reference_nets=["GND"])])
+    with pytest.raises(RuntimeError, match="no nets 5V"):
+        use("cst_import_pcb", **request | dict(nets=["5V"]))
+    library = tmp_path / "AMD64" / "python_cst_libraries"
+    with pytest.raises(RuntimeError, match="not a PCB Studio project"):
+        use("cst_pcb_info", project=str(model))
+    assert not (library / "closed.txt").exists()  # the window of the user
+    (library / "open.txt").unlink()
+    with pytest.raises(RuntimeError, match="not a PCB Studio project"):
+        use("cst_pcb_info", project=str(model))
+    assert (library / "closed.txt").exists()
+
+
+def test_board_tools_without_the_library_say_so(cst, tmp_path):
+    (tmp_path / "b.cst").touch()
+    with pytest.raises(RuntimeError, match="need the Python library"):
+        use("cst_pcb_info", project=str(tmp_path / "b.cst"))
 
 
 def test_rejected_history_step_is_an_error(cst):
@@ -339,7 +530,7 @@ def test_stuck_call_cannot_be_stopped(cst):
     async def go():
         with pytest.raises(session_module.CSTError):
             await server.session.run("slow", time.sleep, 0.5, timeout=0.1)
-        with pytest.raises(session_module.CSTError, match="not a solver run"):
+        with pytest.raises(session_module.CSTError, match="cannot be stopped from here"):
             await server.session.stop()
     asyncio.run(go())
 

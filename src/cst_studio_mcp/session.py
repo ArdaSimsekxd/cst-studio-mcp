@@ -46,6 +46,19 @@ class CSTError(ToolError):
     pass
 
 
+def cst_python(version: str | None) -> tuple[str, Path | None]:
+    """A Python that can load CST's own Python library, and the folder of that library.
+
+    CST comes with a Python that always fits. Without it this server's own Python has to do.
+    """
+    exe = installations().get(version or "", {}).get("exe")
+    for folder in [Path(exe).parent / "AMD64", Path(exe).parent] if exe else []:
+        if (folder / "python_cst_libraries").is_dir():
+            python = folder / "python" / "python.exe"
+            return str(python) if python.is_file() else sys.executable, folder / "python_cst_libraries"
+    return sys.executable, None
+
+
 @dataclass
 class Switch:
     """Connects a long run with the request to stop it."""
@@ -124,6 +137,7 @@ class Session:
         self.job: Job | None = None
         self.progress: str | None = None  # set by long work, shown while it runs
         self._switch = Switch()  # of the latest long run
+        self.worker: subprocess.Popen | None = None  # a program that does the current work in CST's Python
         self._aborting = False  # while True nothing may start, or the abort could reach the wrong run
         self.app: Any = None
         self._project: Any = None
@@ -170,11 +184,14 @@ class Session:
             except pywintypes.com_error as error:
                 raise CSTError(explain(error)) from error
 
-    async def start(self, label: str, work: Callable[..., Any], *args: Any) -> dict[str, Any]:
+    async def start(self, label: str, work: Callable[..., Any], *args: Any, can_stop: bool = True) -> dict[str, Any]:
         """Start long work, such as a solver run, and return at once."""
         async with self._lock:
             self._check_idle()
             self.progress, self._switch = None, Switch()
+            if not can_stop:  # work that CST's abort_solver does not reach
+                self.job = Job(label, self._thread.submit(work, *args))
+                return self.job_status()
             self.job = Job(label, self._thread.submit(self._long, self._switch, work, *args), switch=self._switch)
             return self.job_status()
 
@@ -196,8 +213,15 @@ class Session:
         job = self.job
         if job is None or job.future.done():
             return self.job_status()
+        worker = self.worker
+        if job.switch is None and worker:
+            self.worker = None
+            worker.kill()
+            await asyncio.wait([asyncio.wrap_future(job.future)], timeout=15)
+            return self.job_status(job)
         if job.switch is None:
-            raise CSTError(f"'{job.label}' is not a solver run. Check the CST window for an open dialog.")
+            raise CSTError(f"'{job.label}' cannot be stopped from here. Look at the CST window: stop it there, "
+                           "or close a dialog that is open.")
         if self._aborting:
             raise CSTError("cst_stop is already running.")
         job.switch.requested = self._aborting = True
@@ -210,14 +234,12 @@ class Session:
         by_hand = "Stop the run in the CST window. No further run of this job will start."
         try:
             job.switch.path_read.wait(5)
-            exe = installations().get(self.version or "", {}).get("exe")
-            folders = [Path(exe).parent / name for name in ("AMD64/python_cst_libraries", "python_cst_libraries")] if exe else []
-            library = next((folder for folder in folders if folder.is_dir()), None)
+            python, library = cst_python(self.version)
             if job.future.done():
                 return
             if library is None or not job.switch.path:
                 raise CSTError(f"CST's Python library or the path of the project was not found. {by_hand}")
-            done = subprocess.run([sys.executable, "-I", "-c", ABORT, str(library), job.switch.path], timeout=40,
+            done = subprocess.run([python, "-I", "-c", ABORT, str(library), job.switch.path], timeout=40,
                                   capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
                                   creationflags=subprocess.CREATE_NO_WINDOW)
             if done.returncode and not job.future.done():
@@ -245,7 +267,7 @@ class Session:
             raise CSTError("No project is connected. Call cst_new, cst_open or cst_attach first.")
         return self._project
 
-    def connect(self, mode: str, version: str = "", path: str | None = None) -> dict[str, Any]:
+    def connect(self, mode: str, version: str = "", path: str | None = None, create: str = "NewMWS") -> dict[str, Any]:
         if self._project is not None:
             raise CSTError("A project is already connected. Save it, then call cst_release first.")
         choices = installations()
@@ -259,7 +281,7 @@ class Session:
             app = win32com.client.DispatchEx(choices[version]["progid"])
             self._quiet(app, True)
         if mode == "new":
-            project = invoke(app, "NewMWS")
+            project = invoke(app, create)
         else:
             if mode == "open":
                 invoke(app, "OpenFile", path)

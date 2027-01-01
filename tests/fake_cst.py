@@ -253,8 +253,52 @@ class Schematic:
         return self.runs > 0 and item.split("\\")[1] in self.tasks
 
 
+class Cables:
+    """Cable Studio. The fake reads the definitions back from the model history."""
+    commands = {"NodeDefine": "nodes", "SegmentDefine": "segments", "CableBundleDefine": "bundles", "MaterialDefine": "materials",
+                "SingleWireDefine": "single", "TwistedCableDefine": "twisted", "RibbonCableDefine": "ribbon", "CoaxialCableDefine": "coax"}
+    queries = {"QueryNodes": "nodes", "QuerySegments": "segments", "QueryCableBundles": "bundles", "QuerySignals": "signals",
+               "QueryMaterials": "materials", "QuerySingleWires": "single", "QueryTwistedCables": "twisted",
+               "QueryRibbonCables": "ribbon", "QueryCoaxialCables": "coax", "QueryCableGroups": "groups"}
+
+    def __init__(self, project): self.project, self.arguments, self.done = project, {}, []
+    def Reset(self): self.arguments = {}
+    def AddStringArgument(self, key, value): self.arguments[key] = value
+
+    def found(self, query):
+        made = []
+        for _, macro in self.project.steps:
+            for part in macro.split("End With"):
+                command = re.search(r'\.Execute "(\w+)"', part)
+                if command and self.commands.get(command[1]) == self.queries[query]:
+                    made.append(re.search(r'\.(?:Add)?OutputName "\w+", "Name", "([^"]+)"', part)[1])
+        return made
+
+    def GetBool(self, query): return self.arguments["name"] in self.found(query)
+    def GetLong(self, query): return len(self.found(query))
+    def GetStringArray(self, query): return tuple(self.found(query))
+    def GetDoubleArray(self, query): return (1.0, 2.0, 3.0)
+    def GetDouble(self, query): return 100.0
+
+    def Execute(self, command):
+        self.done.append((command, self.arguments))
+        if command == "TLStartExport":
+            Path(self.done[-2][1]["ExportFile"]).write_text(".SUBCKT")
+        if command == "CalculateImpedance":
+            Path(self.arguments["OutputFolder"], "modes.csv").write_text("1")
+
+
+class WakePostprocessor:
+    def __init__(self): self.calls = []
+    def __getattr__(self, method):
+        if method not in ("Reset", "ResultName", "ParticleBeam", "UseFFT", "Fmin", "Fmax", "FrequencySteps", "Filter", "FilterParameter", "Calculate"):
+            raise AttributeError(method)
+        return lambda *args: self.calls.append((method, *args))
+
+
 class Project:
     def __init__(self):
+        self.cables, self.wake = Cables(self), WakePostprocessor()
         self.components, self.curves, self.install_path, self.optimizer = [], [], "", Optimizer(self)
         self.parameters, self.solids, self.materials, self.steps = {}, {}, [], []
         self.solved, self.solve_seconds, self.solve_result, self.accept = 0, 0, True, True
@@ -343,12 +387,22 @@ class Project:
     def ASCIIExport(self): return Writer()
     def TOUCHSTONE(self): return Touchstone()
     def Mesh(self): return Mesh()
+    def CableStudio(self): return self.cables
+    def WakefieldPostprocessor(self): return self.wake
 
 
 class App:
     def __init__(self): self.project, self.quiet, self.schematic = Project(), [], Schematic()
     def ActiveDS(self): return self.schematic
     def NewMWS(self): return self.project
+
+    def NewCS(self):
+        self.kind = "cable"
+        return self.project
+
+    def NewPS(self):
+        self.kind = "particle"
+        return self.project
     def OpenFile(self, path): self.opened = path
     active = None  # set when the user activates another project
     def Active3D(self): return self.active or self.project

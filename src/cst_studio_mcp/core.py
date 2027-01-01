@@ -33,7 +33,8 @@ cst_solve, cst_job until it is finished, cst_s_parameters, cst_farfield.
 Create parameters first and use their names in the geometry: only then do cst_set_parameter and
 cst_sweep change the model. Look at the model with cst_screenshot before solving. A solver run can take
 hours and uses a license, so ask the user first. Geometry changes make existing results invalid.
-For thermal, mechanical, static and particle problems choose the solver with cst_solver_settings first.""")
+For thermal, mechanical, static and particle problems choose the solver with cst_solver_settings first.
+For cable harnesses start with cst_new kind=cable. The cst_pcb tools work on PCB Studio projects by their path.""")
 
 session = Session()
 
