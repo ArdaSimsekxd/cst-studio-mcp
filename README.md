@@ -19,7 +19,9 @@ antennas, run RF and electromagnetic simulations, and read the results.
 <sub>The pictures on this page show what such models and results look like. They were made with Python, not with CST.</sub>
 
 > [!IMPORTANT]
-> This is an early version. Its tests pass against a simulated CST, but it has not been run on a real one yet.
+> This is an early version. Antennas, circuits, static fields and heat were tried in the CST Studio Suite 2026
+> Learning Edition. Cables, boards, mechanics and particle solvers were not: that edition
+> [does not include them](docs/guide.md#learning-edition).
 > Start with the [check](#check-your-cst-version), and please report what you see.
 
 ## What it can do
@@ -43,7 +45,7 @@ antennas, run RF and electromagnetic simulations, and read the results.
 </tr>
 </table>
 
-There are 124 tools. See the [full list](docs/tools.md).
+There are 125 tools. See the [full list](docs/tools.md).
 
 ## Install
 
@@ -89,7 +91,7 @@ Use an existing, empty folder.
 ```
 
 `--solve` also runs solvers, which uses your license. Add `--board C:\path\to\board.brd` to test the board tools.
-A `FAIL` after the antenna can also mean that your license lacks that module.
+A `FAIL` after the antenna can also mean that your license or edition lacks that module.
 
 ## Good to know
 

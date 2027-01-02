@@ -10,7 +10,8 @@ from .vba import InvalidInput, block, call, expression, identifier, join, text
 
 FacePoint = Annotated[Position, Field(description="A point [x, y, z] on the face, in global coordinates")]
 Kelvin = Annotated[Value, Field(description="Kelvin")]
-Wall = Literal["isothermal", "adiabatic", "open", "expanded open"]
+Wall = Literal["isothermal", "adiabatic", "open"]
+PARTICLES = {"electron": (-1.602177e-19, 9.10939e-31), "proton": (1.602177e-19, 1.672622e-27)}  # coulomb, kilogram
 
 
 # --- static fields ----------------------------------------------------------------------------
@@ -35,7 +36,7 @@ async def cst_magnet(name: Name, solid: Solid, face: FacePoint, remanence: Annot
 
 
 @mcp.tool(annotations=WRITE)
-async def cst_coil(name: Name, profile: CurveItem, path: CurveItem, current: Annotated[Value, Field(description="Ampere")],
+async def cst_coil(name: Name, profile: CurveItem, path: CurveItem, current: Annotated[Value, Field(description="Ampere. For the low frequency solver the peak value")],
                    turns: Annotated[int, Field(ge=1)] = 1, inverted: bool = False) -> str:
     """Define a stranded coil that carries a current, for the magnetostatic and low frequency solvers.
 
@@ -43,7 +44,7 @@ async def cst_coil(name: Name, profile: CurveItem, path: CurveItem, current: Ann
     """
     return await build(f"define coil: {identifier(name)}", block(
         "Coil", ("Reset",), ("Name", name), ("Type", "Coil"), ("OperationMode", "Current"),
-        ("ConductorMode", "Stranded"), ("ToolType", "CurveCurve"), ("ProfileName", text(profile)),
+        ("ConductorModel", "Stranded"), ("ToolType", "CurveCurve"), ("ProfileName", text(profile)),
         ("PathName", text(path)), ("Value", expression(current)), ("Phase", 0), ("NTurns", turns),
         ("CurrentDirection", "Inverted" if inverted else "Regular"), ("ProjectProfileToPathAdvanced", True),
         ("Create",)))
@@ -80,8 +81,8 @@ async def cst_thermal_surface(name: Name, solid: Solid, face: FacePoint, emissiv
 
 
 @mcp.tool(annotations=WRITE)
-async def cst_thermal_boundary(xmin: Wall = "expanded open", xmax: Wall = "expanded open", ymin: Wall = "expanded open",
-                               ymax: Wall = "expanded open", zmin: Wall = "expanded open", zmax: Wall = "expanded open",
+async def cst_thermal_boundary(xmin: Wall = "open", xmax: Wall = "open", ymin: Wall = "open",
+                               ymax: Wall = "open", zmin: Wall = "open", zmax: Wall = "open",
                                ambient: Kelvin = 293.15) -> str:
     """Set the boundaries and the surrounding temperature for the thermal solvers."""
     return await build("define thermal boundaries", join(
@@ -92,12 +93,30 @@ async def cst_thermal_boundary(xmin: Wall = "expanded open", xmax: Wall = "expan
 
 
 @mcp.tool(annotations=WRITE)
+async def cst_export_losses() -> str:
+    """Calculate the losses of the solved electromagnetic project that is open, for cst_thermal_losses in another project.
+
+    Needs efield and hfield monitors. Ideal metal counts as copper. Save the project afterwards with cst_save.
+    """
+    def export() -> int:
+        losses = invoke(session.project, "ThermalSourceParameter")
+        invoke(losses, "ResetGlobalSurfaceLossSettings")
+        invoke(losses, "SurfaceLossDefaultConductivity", 5.8e7)
+        invoke(losses, "CreateAllThermalDistributions")
+        count = invoke(losses, "GetNumberOfCreatedThermalDistributions")
+        if not count:
+            raise CSTError("CST found no losses. Add efield and hfield monitors, and solve the project first.")
+        return count
+    return f"Calculated {await session.run('export losses', export)} loss distributions"
+
+
+@mcp.tool(annotations=WRITE)
 async def cst_thermal_losses(path: AbsolutePath, frequency: float,
                              setup: Annotated[str, Field(description="Name of the run in that project")] = "Time Domain: S-Parameter [1,1]",
                              factor: Annotated[Value, Field(description="Multiplies the losses. CST's fields belong to 0.5 W average input power")] = 1) -> str:
     """Heat the model with the losses of a solved electromagnetic project.
 
-    That project needs the same geometry, and field monitors at the frequency.
+    That project needs the same geometry and field monitors at the frequency. Call cst_export_losses in it first.
     """
     file = local_path(path, ".cst", existing=True)
     return await build("define thermal losses", block(
@@ -138,8 +157,10 @@ async def cst_particle_source(name: Name, energy_ev: Value, current: Annotated[V
               ("CircleNormal", *map(expression, direction)), ("CircleRadius", expression(radius)),
               ("CircleRadiusInner", 0), ("CircleRadiusLines", circles), ("RadialFunction", "Constant")])
     energy, ampere = expression(energy_ev), expression(current)
+    charge, mass = PARTICLES[particle]
     return await build(f"define particle source: {identifier(name)}", block(
-        "ParticleSource", ("Reset",), ("Name", name), ("ParticleType", particle.capitalize()), *where,
+        "ParticleSource", ("Reset",), ("Name", name), ("ParticleType", particle.capitalize()),
+        ("Charge", charge), ("Mass", mass), *where,
         ("PECSurface", False), ("TrkEmissionModel", "Fixed"),
         ("TrkKinetic", "Energy", "Uniform", energy, 0, 0, 300, 100), ("TrkFixed", ampere, False),
         ("PICEmissionModel", "DC"), ("PICCurrentDC", ampere), ("PICEnergyDC", energy, "Energy"), ("Create",)))

@@ -35,8 +35,8 @@ async def cst_optimize(variables: Annotated[list[Variable], Field(min_length=1, 
     """Let CST's optimizer change parameters until S-parameter goals are met. Returns at once: follow it with cst_job.
 
     Runs up to max_evaluations simulations, changes the parameters, and replaces the goals and settings that the
-    project's optimizer had: ask the user first. 'trust region' needs the
-    fewest runs from a good start. 'cma-es' searches widely but needs many. To compare known values use cst_sweep.
+    project's optimizer had: ask the user first. 'trust region' needs the fewest runs from a good start, about 10 for
+    one parameter. 'cma-es' searches widely but needs many. To compare known values use cst_sweep.
     """
     for variable in variables:
         identifier(variable.parameter)
@@ -85,6 +85,10 @@ async def cst_optimize(variables: Annotated[list[Variable], Field(min_length=1, 
             if goal.frequency:
                 invoke(optimizer, "SetGoalRange", *goal.frequency)
         invoke(optimizer, "Start")
-        return dict(algorithm=algorithm, before=before, after=values())
+        after, messages = values(), session.messages()
+        if after == before and not messages:  # a real run always leaves messages
+            raise CSTError("The parameters are unchanged and CST wrote no message, so the optimizer did not run. "
+                           "Check that cst_solve works in this project, or compare values with cst_sweep.")
+        return dict(algorithm=algorithm, before=before, after=after, messages=messages[-500:])
     session.require_project()
     return await session.start(f"optimization of {', '.join(names)}", optimize)

@@ -199,6 +199,9 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
     use("cst_cable_delete", kind="bundle", name="B1")
     use("cst_delete_curve", curve="curve1")
     macros = dict(cst.project.steps)
+    assert '.ConductorModel "Stranded"' in next(macro for caption, macro in macros.items() if caption.startswith("define coil"))
+    assert '.Charge "-1.602177e-19"' in macros["define particle source: disk"]
+    assert macros["define thermal boundaries"].count('Thermal "open"') == 5
     assert macros["define curve analyticalcurve: curve1:helix"].count("cos(t)") == 1
     assert '.Rvector "0", "0", "1"' in macros["define rotate: component1:lens"]
     assert macros["define rotate: component1:lens"].count(".LineTo") == 3
@@ -393,8 +396,75 @@ def test_board_tools_without_the_library_say_so(cst, tmp_path):
 
 def test_rejected_history_step_is_an_error(cst):
     cst.project.accept = False
-    with pytest.raises(RuntimeError, match="CST rejected AddToHistory"):
+    with pytest.raises(RuntimeError, match="CST rejected AddToHistory.*cst_save_as to get the reason"):
         use("cst_units")
+
+
+def test_errors_contain_what_cst_wrote_to_its_message_window(cst, monkeypatch, tmp_path):
+    log = tmp_path / "Result" / "output.txt"
+    log.parent.mkdir()
+    log.write_text("ERROR:\nold trouble\n")
+    cst.project.path = str(tmp_path)
+
+    def refuse(caption, macro):
+        with log.open("a") as file:
+            file.write(f"{'_' * 60}\nWith Coil\n>>> Error text: (&H8000ffff) Please define a <a href='1.htm'>port</a>.\n(.Create)\n")
+        return False
+    monkeypatch.setattr(cst.project, "AddToHistory", refuse, raising=False)
+    with pytest.raises(RuntimeError) as error:
+        use("cst_units")
+    assert str(error.value).endswith("CST's messages: Error text: (&H8000ffff) Please define a port. (.Create)")
+    log.write_text("new\n")  # CST began a new, shorter log
+    assert server.session.messages() == "new"
+
+
+def test_every_solver_is_really_selected(cst):
+    for solver in [*server.SOLVERS, "time domain"]:
+        use("cst_solver_settings", solver=solver)
+        assert cst.project.solver == server.SOLVERS[solver]
+    use("cst_solver_settings", solver="electrostatic")
+    use("cst_unit_cell", period_x=10, period_y=10)
+    assert cst.project.solver == "HF Frequency Domain"
+
+
+def test_a_solver_that_cst_does_not_select_is_an_error(cst):
+    cst.project.not_licensed = ["HF Eigenmode"]
+    with pytest.raises(RuntimeError, match="'HF Time Domain' is active"):
+        use("cst_solver_settings", solver="eigenmode")
+
+
+def test_a_refused_problem_type_never_reaches_the_history(cst):
+    """In the history it would make CST crash at the next change."""
+    cst.project.not_licensed = ["Mechanics"]
+    with pytest.raises(RuntimeError, match="edition or license may not include it.*This problem type is not supported"):
+        use("cst_solver_settings", solver="mechanics")
+    assert cst.project.steps == []
+
+
+def test_settings_that_a_solver_needs(cst):
+    use("cst_solver_settings", solver="thermal transient", duration=2000)
+    assert cst.project.steps[-1][1].endswith('\nThermalTDSolver.SimulationDuration "2000"')
+    use("cst_solver_settings", solver="low frequency", frequencies=[0.001, 0.002])
+    assert cst.project.steps[-1][1].count(".AddFrequency") == 2 and '.ValueScaling "peak"' in cst.project.steps[-1][1]
+    for wrong in (dict(duration=1), dict(solver="low frequency time domain", frequencies=[1])):
+        with pytest.raises(RuntimeError, match="applies only"):
+            use("cst_solver_settings", **wrong)
+    use("cst_mesh", mesh="tetrahedral")
+    assert '"CellsPerWavelengthPolicy", "cellsperwavelength"' in cst.project.steps[-1][1]
+
+
+def test_export_losses(cst):
+    with pytest.raises(RuntimeError, match="found no losses"):
+        use("cst_export_losses")
+    cst.project.solved = 1
+    assert use("cst_export_losses") == "Calculated 2 loss distributions"
+
+
+def test_a_cable_project_that_cst_refuses(cst, monkeypatch):
+    use("cst_release")
+    monkeypatch.setattr(cst, "NewCS", lambda: None, raising=False)
+    with pytest.raises(RuntimeError, match="may not include cable projects"):
+        use("cst_new", kind="cable")
 
 
 def test_delete_needs_an_existing_solid(cst):
@@ -576,6 +646,13 @@ def test_optimizer(cst):
         use("cst_optimize", variables=[dict(parameter="L", minimum=1, maximum=5)], goals=[dict(operator="move min")])
     use("cst_optimize", variables=[dict(parameter="ghost", minimum=0, maximum=1)], goals=[{}])
     assert "no parameter ghost" in finish_job()["error"]
+
+
+def test_an_optimizer_that_does_nothing_is_an_error(cst, monkeypatch):
+    use("cst_set_parameter", name="L", value=28)
+    monkeypatch.setattr(cst.project.optimizer, "Start", lambda: 1, raising=False)
+    use("cst_optimize", variables=[dict(parameter="L", minimum=26, maximum=32)], goals=[{}])
+    assert "did not run" in finish_job()["error"]
 
 
 # --- schematic

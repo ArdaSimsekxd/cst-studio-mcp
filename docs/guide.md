@@ -11,7 +11,39 @@ open-source CST projects, with these exceptions:
 - Cable calls: against the 2022 and 2026 references.
 - Board calls: against CST's Python library of 2026.
 
-This version has not yet been run against a real CST installation.
+These parts were also run in a real CST, the CST Studio Suite 2026 Learning Edition: geometry, a patch antenna with its
+results and exports, a waveguide, a lumped element, a plane wave, a circuit, the sweep and the optimizer, electrostatic,
+magnetostatic, low frequency and stationary current fields, and steady state and transient heat with imported losses.
+
+Not run in a real CST: cables, boards, mechanics, particle and wakefield solvers, eigenmodes, unit cells, STEP files and
+`cst_stop`.
+
+## Learning Edition
+
+The free Learning Edition works with this server, within its own limits:
+
+- Solvers: time domain, frequency domain, low frequency (frequency domain), static and thermal. CST does not run the others.
+- At most 100,000 hexahedral or 20,000 tetrahedral mesh cells. Check with `cst_mesh_info` before solving.
+- No cable projects, no periodic or unit cell boundaries, and no CAD files.
+- No Python library, so `cst_stop` and the board tools do not work. Stop a run in the CST window.
+
+## When CST refuses something
+
+CST writes its reason to its message window and, once the project is saved, to a file. The tools add that reason to their
+error. So save the project early with `cst_save_as`.
+
+## Other solvers
+
+CST groups its solvers in problem types. `cst_solver_settings` selects both. Choose the solver before the mesh, because
+another problem type can change the mesh. Some solvers need one more setting before the first run:
+
+- Transient heat: `duration`.
+- Low frequency: `frequencies`.
+
+To heat a model with the losses of an antenna or another electromagnetic project:
+
+1. In that project, set `efield` and `hfield` monitors, solve, and call `cst_export_losses` and `cst_save`.
+2. In the thermal project, with the same geometry, call `cst_thermal_losses` with the path of the first one.
 
 ## Parameters
 
@@ -20,7 +52,7 @@ Dimensions can be numbers or expressions with project parameters, such as `"-W/2
 
 ## Cables
 
-Start with `cst_new` and `kind="cable"`. Set nodes, define cable types and lay them along the nodes as a bundle.
+Start with `cst_new` and `kind="cable"`. This needs a CST edition with Cable Studio. Set nodes, define cable types and lay them along the nodes as a bundle.
 `cst_cable_solve` builds the transmission line model. Its cable ends then appear in the schematic, where the
 `cst_circuit` tools add loads and sources. `cst_cable_export` writes the model as a SPICE circuit.
 
@@ -66,7 +98,8 @@ for the server.
 - The field value tools read any 2D or 3D field, such as the electric field, the temperature or the stress, in the units
   that CST uses. They do not read particle trajectories: write those to a file with `cst_export_ascii`.
 - Draw curves and faces for field values before the solver run. A later change of the model can delete the results.
-- The optimizer works on S-parameters. For other goals, compare values with `cst_sweep`.
+- The optimizer works on S-parameters. For other goals, compare values with `cst_sweep`. If it ends without a change, read
+  `messages` in its result: `max_evaluations` may be too low, or the start may already be the best point.
 - Wakefield: the length of the calculated wake has no documented command. Set it in CST, in the settings of the
   wakefield solver, if the default does not fit.
 - Cables: there are no tools for connectors, junctions, cable groups and current monitors.
