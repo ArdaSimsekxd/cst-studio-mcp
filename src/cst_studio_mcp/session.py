@@ -5,6 +5,7 @@ finished becomes `job`, and new work is refused until it ends. Nothing is ever q
 a running solver: a client that times out and retries cannot start a second simulation.
 """
 import asyncio
+import re
 import subprocess
 import sys
 import threading
@@ -144,6 +145,7 @@ class Session:
         self.version: str | None = None
         self.source: str | None = None
         self.owns_window = False
+        self._log: tuple[Path, int] | None = None  # CST's message log and its size when the current work began
 
     # --- scheduling -----------------------------------------------------------------------
 
@@ -169,7 +171,7 @@ class Session:
         async with self._lock:
             self._check_idle()
             started = time.time()
-            future = self._thread.submit(work, *args)
+            future = self._thread.submit(self._watched, work, *args)
             try:
                 return await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(future)), timeout)
             except (asyncio.TimeoutError, asyncio.CancelledError) as error:
@@ -181,8 +183,6 @@ class Session:
                     return future.result()
                 raise CSTError(f"CST has not answered '{label}' after {timeout:g} s and is still working on it. "
                                "Check the CST window for an open dialog, then use cst_job.") from None
-            except pywintypes.com_error as error:
-                raise CSTError(explain(error)) from error
 
     async def start(self, label: str, work: Callable[..., Any], *args: Any, can_stop: bool = True) -> dict[str, Any]:
         """Start long work, such as a solver run, and return at once."""
@@ -190,7 +190,7 @@ class Session:
             self._check_idle()
             self.progress, self._switch = None, Switch()
             if not can_stop:  # work that CST's abort_solver does not reach
-                self.job = Job(label, self._thread.submit(work, *args))
+                self.job = Job(label, self._thread.submit(self._watched, work, *args))
                 return self.job_status()
             self.job = Job(label, self._thread.submit(self._long, self._switch, work, *args), switch=self._switch)
             return self.job_status()
@@ -202,11 +202,49 @@ class Session:
             pass
         switch.path_read.set()
         try:
-            return work(*args)
-        except (CSTError, pywintypes.com_error) as error:
+            return self._watched(work, *args)
+        except CSTError as error:
             if switch.requested:
                 raise CSTError(f"The run ended after cst_stop. {explain(error)}") from error
             raise
+
+    def _watched(self, work: Callable[..., Any], *args: Any) -> Any:
+        """Add what CST wrote to its message window to the errors of work."""
+        self.mark()
+        try:
+            return work(*args)
+        except (CSTError, pywintypes.com_error) as error:
+            raise CSTError(self.explained(error)) from error
+
+    def mark(self) -> None:
+        """messages() returns what CST writes from now on."""
+        self._log = None
+        if self._project is None:
+            return
+        try:
+            log = Path(invoke(self._project, "GetProjectPath", "Project"), "Result", "output.txt")
+            self._log = log, log.stat().st_size if log.is_file() else 0
+        except (pywintypes.com_error, AttributeError, CSTError, OSError):
+            pass
+
+    def messages(self) -> str:
+        if self._log is None:
+            return ""
+        log, start = self._log
+        try:
+            new = log.read_bytes()
+        except OSError:  # CST has no log before the project is saved
+            return ""
+        new = new[start:] if start <= len(new) else new  # a shorter file is a new one
+        return re.sub(r"<[^<>]+>|_{9,}", "", new.decode("utf-8", "replace")).strip()
+
+    def explained(self, error: BaseException) -> str:
+        new = self.messages()
+        first = re.search(r"Error text:|^ERROR:", new, re.M)
+        reason = new[first.start():][:600] if first else new[-300:]
+        if not reason and self._log and not self._log[0].is_file() and "message window" in str(error):
+            return f"{error} Save the project with cst_save_as to get the reason here."
+        return explain(error) + (f" CST's messages: {' '.join(reason.split())}" if reason else "")
 
     async def stop(self) -> dict[str, Any]:
         """Stop the long run that is active now. Never a later one."""
@@ -283,12 +321,16 @@ class Session:
         if mode == "new":
             project = invoke(app, create)
         else:
-            if mode == "open":
-                invoke(app, "OpenFile", path)
-            project = invoke(app, "Active3D")
+            # OpenFile gives the project, or nothing if it was already open. Programs share one CST, so the active
+            # project can belong to another one.
+            project = (invoke(app, "OpenFile", path) if mode == "open" else None) or invoke(app, "Active3D")
         # Without an open 3D project CST returns text here, not an object.
         if project is None or isinstance(project, (str, int)):
-            raise CSTError("CST has no active 3D project. If a CST window was opened, it is still open.")
+            raise CSTError("CST has no active 3D project. If a CST window was opened, it is still open."
+                           + (" This CST edition may not include cable projects: the Learning Edition does not."
+                              if create == "NewCS" else ""))
+        if mode == "open" and Path(invoke(project, "GetProjectPath", "Project") + ".cst").resolve() != Path(path):
+            raise CSTError(f"CST did not give {path}: another project is active. Another program may be using CST. Retry.")
         self.app, self._project, self.version = app, project, version
         self.source, self.owns_window = path or mode, mode != "attach"
         return self.describe()

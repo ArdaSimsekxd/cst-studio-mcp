@@ -3,6 +3,8 @@ import re
 import time
 from pathlib import Path
 
+import pywintypes
+
 
 class Curve:
     def __init__(self, x, y):
@@ -288,6 +290,15 @@ class Cables:
             Path(self.arguments["OutputFolder"], "modes.csv").write_text("1")
 
 
+class Losses:
+    """Calculates the losses of a solved project."""
+    def __init__(self, project): self.project = project
+    def ResetGlobalSurfaceLossSettings(self): pass
+    def SurfaceLossDefaultConductivity(self, value): pass
+    def CreateAllThermalDistributions(self): self.count = 2 * self.project.solved
+    def GetNumberOfCreatedThermalDistributions(self): return self.count
+
+
 class WakePostprocessor:
     def __init__(self): self.calls = []
     def __getattr__(self, method):
@@ -303,6 +314,22 @@ class Project:
         self.parameters, self.solids, self.materials, self.steps = {}, {}, [], []
         self.solved, self.solve_seconds, self.solve_result, self.accept = 0, 0, True, True
         self.selected = None
+        self.problem, self.solver, self.not_licensed = "High Frequency", "HF Time Domain", []
+
+    def choose(self, command, name):
+        """Like CST: each problem type has its own solvers, and a solver of another one is ignored without a word."""
+        first = {"High Frequency": "HF Time Domain", "Low Frequency": "LF EStatic", "Thermal": "Thermal Steady State",
+                 "Mechanics": "Mechanics", "Tracking Solver": "PT Tracking", "PIC Solver": "PT PIC", "Wakefield Solver": "PT Wakefields"}
+        if command == "ChangeProblemType":
+            if name in self.not_licensed:
+                raise pywintypes.com_error(-2147352567, "Exception occurred.", (0, "", "This problem type is not supported.", None, 0, 0), None)
+            self.problem, self.solver = name, first[name]
+        elif name.split()[0] == first[self.problem].split()[0] and name not in self.not_licensed:
+            self.solver = name
+
+    def ChangeProblemType(self, name): self.choose("ChangeProblemType", name)
+    def GetSolverType(self): return self.solver
+    def ThermalSourceParameter(self): return Losses(self)
 
     def GetNumberOfParameters(self): return len(self.parameters)
     def GetParameterName(self, i): return list(self.parameters)[i]
@@ -325,6 +352,8 @@ class Project:
         if not self.accept:
             return False
         self.steps.append((caption, macro))
+        for command, name in re.findall(r'^(Change\w+) "([^"]*)"', macro, re.M):
+            self.choose(command, name)
         found = dict(re.findall(r'\.(\w+) "([^"]*)"', macro))
         if macro.startswith("Component.New"):
             self.components.append(found["New"])
@@ -392,7 +421,7 @@ class Project:
 
 
 class App:
-    def __init__(self): self.project, self.quiet, self.schematic = Project(), [], Schematic()
+    def __init__(self): self.project, self.quiet, self.schematic, self.opened = Project(), [], Schematic(), {}
     def ActiveDS(self): return self.schematic
     def NewMWS(self): return self.project
 
@@ -403,7 +432,15 @@ class App:
     def NewPS(self):
         self.kind = "particle"
         return self.project
-    def OpenFile(self, path): self.opened = path
+    def OpenFile(self, path):
+        """Like CST: gives the project, or None and activates it if it was already open."""
+        found = self.opened.get(path)
+        if found:
+            self.active = found
+            return None
+        self.opened[path] = Project()
+        self.opened[path].path = path.removesuffix(".cst")
+        return self.opened[path]
     active = None  # set when the user activates another project
     def Active3D(self): return self.active or self.project
     def SetQuietMode(self, on): self.quiet.append(on)

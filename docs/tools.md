@@ -13,7 +13,7 @@
 | Ports and monitors | `cst_waveguide_port` `cst_discrete_port` `cst_delete_port` `cst_lumped_element` `cst_monitor` `cst_probe` |
 | Waves | `cst_plane_wave` `cst_unit_cell` |
 | Static fields | `cst_potential` `cst_magnet` `cst_coil` |
-| Heat and mechanics | `cst_heat_source` `cst_temperature_source` `cst_thermal_surface` `cst_thermal_boundary` `cst_thermal_losses` `cst_mechanical_load` |
+| Heat and mechanics | `cst_heat_source` `cst_temperature_source` `cst_thermal_surface` `cst_thermal_boundary` `cst_export_losses` `cst_thermal_losses` `cst_mechanical_load` |
 | Particles and wakefields | `cst_particle_source` `cst_particle_settings` `cst_particle_beam` `cst_wake_impedance` |
 | Solver | `cst_solve` `cst_job` `cst_stop` `cst_sweep` `cst_optimize` |
 | Results | `cst_result_tree` `cst_result_1d` `cst_s_parameters` `cst_farfield` `cst_farfield_cut` `cst_eigenmodes` `cst_screenshot` `cst_export_ascii` `cst_export_touchstone` |

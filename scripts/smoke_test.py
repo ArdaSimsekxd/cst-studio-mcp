@@ -4,7 +4,7 @@
     python scripts/smoke_test.py C:\\work\\smoke --solve   also solves, stops and optimizes the antenna (uses a license)
     python scripts/smoke_test.py C:\\work\\smoke --board C:\\work\\board.brd   also tests the PCB tools with that board
 
-The second project makes no physical sense. A FAIL there can also mean that your license lacks a module.
+The second project makes no physical sense. A FAIL there can also mean that your license or edition lacks a module.
 
 The folder must exist and must not contain files of an earlier run. CST stays open afterwards.
 """
@@ -22,10 +22,10 @@ MODEL = [
     ("cst_new", {}),
     ("cst_units", {}),
     *(("cst_set_parameter", dict(name=name, value=value)) for name, value in
-      dict(W=38, L=29.5, h=1.6, sub=60, feed=7).items()),
+      dict(W=38, L=29.5, h=1.6, board=60, feed=7).items()),
     ("cst_material", dict(name="FR4_test", epsilon=4.3, tan_d=0.02, tan_d_frequency=2.4)),
-    ("cst_brick", dict(name="ground", x=["-sub/2", "sub/2"], y=["-sub/2", "sub/2"], z=[0, 0])),
-    ("cst_brick", dict(name="substrate", x=["-sub/2", "sub/2"], y=["-sub/2", "sub/2"], z=[0, "h"], material="FR4_test")),
+    ("cst_brick", dict(name="ground", x=["-board/2", "board/2"], y=["-board/2", "board/2"], z=[0, 0])),
+    ("cst_brick", dict(name="substrate", x=["-board/2", "board/2"], y=["-board/2", "board/2"], z=[0, "h"], material="FR4_test")),
     ("cst_brick", dict(name="patch", x=["-W/2", "W/2"], y=["-L/2", "L/2"], z=["h", "h"])),
     ("cst_frequency_range", dict(minimum=2, maximum=3)),
     ("cst_background", {}),
@@ -91,7 +91,9 @@ OTHERS = [
     # sources for the other solvers
     ("cst_potential", dict(name="plus", volts=100, **POST)),
     ("cst_curve_points", dict(name="core", points=[[60, 0], [80, 0], [80, 20], [60, 20], [60, 0]], curve="core")),
+    ("cst_wcs", dict(mode="local", origin=[70, 0, 0], normal=[1, 0, 0], u_axis=[0, 1, 0])),
     ("cst_curve_ellipse", dict(name="turn", radius=1, curve="turn")),
+    ("cst_wcs", dict(mode="global")),
     ("cst_coil", dict(name="coil", profile="turn:turn", path="core:core", current=1, turns=10)),
     ("cst_magnet", dict(name="magnet", remanence=1.2, solid="component1:lens", face=[46, 0, 0])),
     ("cst_heat_source", dict(name="chip", watts=1, **POST)),
@@ -169,11 +171,20 @@ async def main() -> None:
             while (await step("cst_job", dict(wait_seconds=30)) or {}).get("state") == "running":
                 pass
 
-        for tool, arguments in MODEL:
-            await step(tool, arguments)
-            if tool == "cst_new" and failed:
-                raise SystemExit("CST did not start, so nothing else was tried.")
-        await step("cst_save_as", dict(path=str(options.folder / "smoke.cst")))
+        async def build(steps: list[tuple[str, dict]], name: str) -> bool:
+            for tool, arguments in steps:
+                before = len(failed)
+                await step(tool, arguments)
+                if tool == "cst_new":
+                    if len(failed) > before:
+                        print("skip the other steps for", name, flush=True)
+                        return False
+                    await step("cst_save_as", dict(path=str(options.folder / name)))  # CST logs its reasons only for saved projects
+            await step("cst_save", {})
+            return True
+
+        if not await build(MODEL, "smoke.cst"):
+            raise SystemExit("CST did not start, so nothing else was tried.")
         await step("cst_screenshot", {})
         if options.solve:
             await step("cst_solve", {})
@@ -189,7 +200,7 @@ async def main() -> None:
             await step("cst_export_touchstone", dict(path=str(options.folder / "smoke.s1p")))
             await step("cst_export_ascii", dict(item="1D Results\\S-Parameters\\S1,1", path=str(options.folder / "smoke.txt")))
             await step("cst_optimize", dict(variables=[dict(parameter="L", minimum=27, maximum=31)],
-                                            goals=[dict(frequency=[2.35, 2.45])], max_evaluations=3))
+                                            goals=[dict(frequency=[2.35, 2.45])], max_evaluations=10))
             await finish()
             await step("cst_set_parameter", dict(name="L", value=28))
             await step("cst_solve", {})
@@ -197,23 +208,15 @@ async def main() -> None:
                 await finish()
             await step("cst_save", {})
         picture = options.folder / "smoke_tools.png"
-        for tool, arguments in OTHERS:
-            await step(tool, arguments)
-        await step("cst_save_as", dict(path=str(options.folder / "smoke_tools.cst")))
+        await build(OTHERS, "smoke_tools.cst")
         await step("cst_screenshot", {})
-        for tool, arguments in CABLES:
-            await step(tool, arguments)
-        await step("cst_save_as", dict(path=str(options.folder / "smoke_cables.cst")))
-        if options.solve:
+        if await build(CABLES, "smoke_cables.cst") and options.solve:
             await step("cst_cable_impedance", dict(segment="N1 - N2", folder=str(options.folder / "smoke_impedance"), samples=10))
             await step("cst_cable_solve", {})
             await finish()
             await step("cst_cable_export", dict(path=str(options.folder / "smoke_cables.lib")))
             await step("cst_circuit", {})
-        for tool, arguments in WAKEFIELD:
-            await step(tool, arguments)
-        await step("cst_save_as", dict(path=str(options.folder / "smoke_wakefield.cst")))
-        if options.solve:
+        if await build(WAKEFIELD, "smoke_wakefield.cst") and options.solve:
             await step("cst_solve", {})
             await finish()
             await step("cst_wake_impedance", dict(name="Z", beam="bunch", minimum=0, maximum=1e10))

@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from .core import READ, WRITE, Point, Value, build, mcp, session
+from .core import READ, WRITE, Point, Value, build, build_with_solver, mcp, session, solver_type
 from .session import CSTError, invoke, invoke_bool
 from .vba import InvalidInput, Macro, block, call, expression, join, text
 
@@ -156,10 +156,10 @@ async def cst_unit_cell(period_x: Value, period_y: Value, theta: Value = 0, phi:
         ("SetPeriodicBoundaryAnglesDirection", "inward"))
     ports = block("FloquetPort", ("Reset",), *(step for side in sides for step in (
         ("Port", side), ("SetNumberOfModesConsidered", modes))))
-    return await build("define unit cell", join(
-        boundary, ports, call("ChangeSolverType", "HF Frequency Domain"), call("FDSolver.ResetExcitationList"),
+    return await build_with_solver("define unit cell", join(
+        boundary, ports, solver_type("HF Frequency Domain"), call("FDSolver.ResetExcitationList"),
         *(call("FDSolver.AddToExcitationList", side, "TE(0,0);TM(0,0)") for side in sides),
-        call("FDSolver.Stimulation", "List", "List")))
+        call("FDSolver.Stimulation", "List", "List")), "HF Frequency Domain")
 
 
 @mcp.tool(annotations=WRITE)

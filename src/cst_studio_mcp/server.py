@@ -13,7 +13,7 @@ from pydantic import Field
 
 from . import results
 from .core import (DESTRUCTIVE, READ, WRITE, AbsolutePath, Axis, Face, Name, Point, Range, Solid, Symmetry, Value,
-                   build, edit_solids, local_path, mcp, session, shape, written)
+                   build, build_with_solver, edit_solids, local_path, mcp, session, shape, solver_type, written)
 from .session import CSTError, explain, installations, invoke, invoke_bool
 from .vba import InvalidInput, Macro, block, call, expression, identifier, join, span, text
 
@@ -25,6 +25,8 @@ SOLVERS = {"time domain": "HF Time Domain", "frequency domain": "HF Frequency Do
            "particle tracking": "PT Tracking", "particle in cell": "PT PIC", "wakefield": "PT Wakefields",
            "thermal steady state": "Thermal Steady State", "thermal transient": "Thermal Transient",
            "mechanics": "Mechanics"}
+
+DURATIONS = {"thermal transient": "ThermalTDSolver", "low frequency time domain": "MQSTDSolver"}
 
 PROJECTS = {"microwave": "NewMWS", "particle": "NewPS", "cable": "NewCS"}
 
@@ -199,18 +201,29 @@ async def cst_solver_settings(solver: Literal["time domain", "frequency domain",
                                               "particle tracking", "particle in cell", "wakefield",
                                               "thermal steady state", "thermal transient", "mechanics"] = "time domain",
                               accuracy_db: Annotated[int | None, Field(ge=-120, le=-10, description="Time domain only: steady state limit, e.g. -40")] = None,
-                              modes: Annotated[int | None, Field(ge=1, le=1000, description="Eigenmode only: number of modes")] = None) -> str:
+                              modes: Annotated[int | None, Field(ge=1, le=1000, description="Eigenmode only: number of modes")] = None,
+                              duration: Annotated[Value | None, Field(description="Thermal transient and low frequency time domain: simulated time in the project's time unit. Needed before the first run")] = None,
+                              frequencies: Annotated[list[Value] | None, Field(min_length=1, max_length=100, description="Low frequency only: the frequencies to calculate, in the project's frequency unit. Needed before the first run")] = None) -> str:
     """Choose the solver that cst_solve runs, and its main setting."""
     if accuracy_db is not None and solver != "time domain":
         raise InvalidInput("accuracy_db applies only to the time domain solver.")
     if modes is not None and solver != "eigenmode":
         raise InvalidInput("modes applies only to the eigenmode solver.")
-    macro = call("ChangeSolverType", SOLVERS[solver])
+    if duration is not None and solver not in DURATIONS:
+        raise InvalidInput(f"duration applies only to these solvers: {', '.join(DURATIONS)}.")
+    if frequencies is not None and solver != "low frequency":
+        raise InvalidInput("frequencies applies only to the low frequency solver.")
+    macro = solver_type(SOLVERS[solver])
     if accuracy_db is not None:
         macro = join(macro, call("Solver.SteadyStateLimit", accuracy_db))
     if modes is not None:
         macro = join(macro, call("EigenmodeSolver.SetNumberOfModes", modes))
-    return await build("define solver", macro)
+    if duration is not None:
+        macro = join(macro, call(f"{DURATIONS[solver]}.SimulationDuration", expression(duration)))
+    if frequencies is not None:
+        macro = join(macro, block("LFSolver", ("ValueScaling", "peak"), ("ResetFrequencySettings",),
+                                  *(("AddFrequency", expression(frequency)) for frequency in frequencies)))
+    return await build_with_solver("define solver", macro, SOLVERS[solver])
 
 
 @mcp.tool(annotations=WRITE)
@@ -220,7 +233,10 @@ async def cst_mesh(mesh: Literal["hexahedral", "tetrahedral"] = "hexahedral",
     kind, legacy = ("Hex", "PBA") if mesh == "hexahedral" else ("Tet", "Tetrahedral")
     return await build("define mesh", join(
         call("Mesh.MeshType", legacy),
-        block("MeshSettings", ("SetMeshType", kind), ("Set", "StepsPerWaveNear", cells_per_wavelength),
+        block("MeshSettings", ("SetMeshType", kind),
+              # without this CST takes its own density for tetrahedra
+              *([("Set", "CellsPerWavelengthPolicy", "cellsperwavelength")] if kind == "Tet" else []),
+              ("Set", "StepsPerWaveNear", cells_per_wavelength),
               ("Set", "StepsPerWaveFar", cells_per_wavelength))))
 
 
@@ -552,6 +568,7 @@ async def cst_sweep(parameter: Name, values: Annotated[list[float], Field(min_le
                     break
                 session.progress = f"{number} of {len(formulas)}: {parameter} = {formula}"
                 row: dict[str, Any] = dict(value=float(formula))
+                session.mark()
                 try:
                     invoke(p, "StoreParameter", parameter, str(formula))
                     invoke(p, "Rebuild")
@@ -559,7 +576,7 @@ async def cst_sweep(parameter: Name, values: Annotated[list[float], Field(min_le
                     found = results.s_parameter(session, result, threshold_db, results.CURRENT_RUN)
                     row |= dict(minimum=found["minimum"], bands_below_threshold=found["bands_below_threshold"])
                 except (CSTError, pywintypes.com_error) as error:  # this value failed, the next may work
-                    row["error"] = explain(error)
+                    row["error"] = session.explained(error)
                 rows.append(row)
         finally:
             found = dict(parameter=parameter, result=result, threshold_db=threshold_db, rows=rows,

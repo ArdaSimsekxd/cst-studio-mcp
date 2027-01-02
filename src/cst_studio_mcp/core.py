@@ -2,13 +2,14 @@
 from pathlib import Path
 from typing import Annotated, Literal
 
+import pywintypes
 from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import __version__
-from .session import CSTError, Session, invoke, invoke_bool
-from .vba import InvalidInput, Macro, block, call, identifier, text
+from .session import CSTError, Session, explain, invoke, invoke_bool
+from .vba import InvalidInput, Macro, block, call, identifier, join, text
 
 Value = Annotated[float | str, Field(description="Number in project units, or an expression with parameters, e.g. '-W/2'")]
 Range = Annotated[list[Value], Field(min_length=2, max_length=2, description="[min, max]. Equal limits make a sheet.")]
@@ -38,9 +39,39 @@ For cable harnesses start with cst_new kind=cable. The cst_pcb tools work on PCB
 
 session = Session()
 
+PROBLEMS = {"HF": "High Frequency", "LF": "Low Frequency", "Thermal": "Thermal", "Mechanics": "Mechanics",
+            "PT Tracking": "Tracking Solver", "PT PIC": "PIC Solver", "PT Wakefields": "Wakefield Solver"}
+
 
 async def build(caption: str, macro: Macro) -> str:
     await session.run(caption, session.history, caption, macro)
+    return f"Done: {caption}"
+
+
+def problem_type(solver: str) -> str:
+    return PROBLEMS.get(solver) or PROBLEMS[solver.split()[0]]
+
+
+def solver_type(solver: str) -> Macro:
+    """CST ignores a solver that does not belong to the active problem type, so that one comes first."""
+    return join(call("ChangeProblemType", problem_type(solver)), call("ChangeSolverType", solver))
+
+
+async def build_with_solver(caption: str, macro: Macro, solver: str) -> str:
+    """Run a macro that contains solver_type(solver), and check that CST really selected it."""
+    missing = "This CST edition or license may not include it."
+
+    def work() -> None:
+        session.require(macro)
+        try:  # CST 2026 crashes at the next change of the problem type if it refuses one inside the history
+            invoke(session.project, "ChangeProblemType", problem_type(solver))
+        except (CSTError, pywintypes.com_error) as error:
+            raise CSTError(f"CST refused the solver {solver!r}. {missing} {explain(error)}") from error
+        session.history(caption, macro)
+        active = invoke(session.project, "GetSolverType")
+        if active != solver:
+            raise CSTError(f"CST did not select the solver {solver!r}: {active!r} is active. {missing}")
+    await session.run(caption, work)
     return f"Done: {caption}"
 
 
