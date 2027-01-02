@@ -103,8 +103,12 @@ class Touchstone(Writer):
 
 
 class Mesh:
-    def Update(self): pass
-    def GetNumberOfMeshCells(self): return 12345
+    def __init__(self, project): self.project = project
+
+    def Update(self):  # like CST, this deletes the results
+        self.project.cells, self.project.solved = 12345, 0
+
+    def GetNumberOfMeshCells(self): return self.project.cells
 
 
 class Names:
@@ -121,6 +125,18 @@ class Curves:
         return len(self.names)
 
     def GetNextCurveName(self): return next(self.rest, "")
+
+
+class Ports:
+    """Reads the numbers back from the model history."""
+    def __init__(self, project): self.project = project
+
+    def StartPortNumberIteration(self):
+        found = re.findall(r'\.PortNumber "(\d+)"', "\n".join(macro for _, macro in self.project.steps))
+        self.rest = iter(found)
+        return len(found)
+
+    def GetNextPortNumber(self): return next(self.rest)
 
 
 class Pick:
@@ -312,6 +328,7 @@ class Project:
         self.cables, self.wake = Cables(self), WakePostprocessor()
         self.components, self.curves, self.install_path, self.optimizer = [], [], "", Optimizer(self)
         self.parameters, self.solids, self.materials, self.steps = {}, {}, [], []
+        self.cells = 0
         self.solved, self.solve_seconds, self.solve_result, self.accept = 0, 0, True, True
         self.selected = None
         self.problem, self.solver, self.not_licensed = "High Frequency", "HF Time Domain", []
@@ -408,6 +425,7 @@ class Project:
     def Component(self): return Names(self.components)
     def Curve(self): return Curves(self.curves)
     def Pick(self): return Pick()
+    def Port(self): return Ports(self)
     def EigenmodeSolver(self): return Eigenmodes()
     def Optimizer(self): return self.optimizer
     def GetInstallPath(self): return self.install_path
@@ -415,7 +433,7 @@ class Project:
     def GetProjectPath(self, kind): return self.path
     def ASCIIExport(self): return Writer()
     def TOUCHSTONE(self): return Touchstone()
-    def Mesh(self): return Mesh()
+    def Mesh(self): return Mesh(self)
     def CableStudio(self): return self.cables
     def WakefieldPostprocessor(self): return self.wake
 

@@ -12,7 +12,8 @@ open-source CST projects, with these exceptions:
 - Board calls: against CST's Python library of 2026.
 
 These parts were also run in a real CST, the CST Studio Suite 2026 Learning Edition: geometry, a patch antenna with its
-results and exports, a waveguide, a lumped element, a plane wave, a circuit, the sweep and the optimizer, electrostatic,
+results and exports, a waveguide, a lumped element, a plane wave, a circuit, the choice of ports,
+adaptive mesh, the sweep and the optimizer, electrostatic,
 magnetostatic, low frequency and stationary current fields, and steady state and transient heat with imported losses.
 
 Not run in a real CST: cables, boards, mechanics, particle and wakefield solvers, eigenmodes, unit cells, STEP files and
@@ -32,6 +33,14 @@ The free Learning Edition works with this server, within its own limits:
 CST writes its reason to its message window and, once the project is saved, to a file. The tools add that reason to their
 error. So save the project early with `cst_save_as`.
 
+## Ports, monitors and mesh
+
+- `cst_excitation` chooses the ports that the solver excites. Fewer ports save time, but only their S-parameters exist.
+- `cst_monitor` takes `stop` and `samples` for several frequencies at once.
+- `cst_adaptive_mesh` refines the mesh until the S-parameters no longer change. Each pass has more cells: in the
+  Learning Edition, start with a coarse mesh and few passes, or a later pass fails at the cell limit, and CST then gives
+  no reason. `cst_mesh_info` shows the cells of the refined mesh.
+
 ## Other solvers
 
 CST groups its solvers in problem types. `cst_solver_settings` selects both. Choose the solver before the mesh, because
@@ -49,6 +58,9 @@ To heat a model with the losses of an antenna or another electromagnetic project
 
 Dimensions can be numbers or expressions with project parameters, such as `"-W/2"`. With expressions,
 `cst_set_parameter`, `cst_sweep` and `cst_optimize` change the geometry.
+
+`cst_sweep` solves every combination of the values that you give, for example `{"L": [28, 29], "W": [36, 38]}` is four
+simulations. 100 is the limit.
 
 ## Cables
 

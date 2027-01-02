@@ -15,7 +15,7 @@
 | Static fields | `cst_potential` `cst_magnet` `cst_coil` |
 | Heat and mechanics | `cst_heat_source` `cst_temperature_source` `cst_thermal_surface` `cst_thermal_boundary` `cst_export_losses` `cst_thermal_losses` `cst_mechanical_load` |
 | Particles and wakefields | `cst_particle_source` `cst_particle_settings` `cst_particle_beam` `cst_wake_impedance` |
-| Solver | `cst_solve` `cst_job` `cst_stop` `cst_sweep` `cst_optimize` |
+| Solver | `cst_excitation` `cst_adaptive_mesh` `cst_solve` `cst_job` `cst_stop` `cst_sweep` `cst_optimize` |
 | Results | `cst_result_tree` `cst_result_1d` `cst_s_parameters` `cst_farfield` `cst_farfield_cut` `cst_eigenmodes` `cst_screenshot` `cst_export_ascii` `cst_export_touchstone` |
 | Field values | `cst_field_points` `cst_field_extremes` `cst_field_along_curve` `cst_face` `cst_field_on_face` |
 | Schematic | `cst_circuit` `cst_circuit_block` `cst_circuit_set` `cst_circuit_delete` `cst_circuit_port` `cst_circuit_connect` `cst_circuit_task` `cst_circuit_solve` `cst_circuit_export` |
