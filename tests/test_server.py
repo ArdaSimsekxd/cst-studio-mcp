@@ -107,6 +107,47 @@ def test_unknown_material_is_refused_before_cst_opens_a_dialog(cst):
     assert use("cst_materials") == ["FR4"]
 
 
+def test_monitors_over_a_frequency_range(cst):
+    use("cst_monitor", field="farfield", frequency=2.4, stop=2.5, samples=4)
+    caption, macro = cst.project.steps[-1]
+    assert caption == "define monitors: farfield (f=2.4 to 2.5, 4)"
+    assert re.findall(r'\.Name "(.*)"', macro) == [f"farfield (f={f})" for f in ("2.4", "2.43333", "2.46667", "2.5")]
+    assert re.findall(r'\.Frequency "(.*)"', macro) == ["2.4", "2.43333", "2.46667", "2.5"]
+    for wrong in (dict(frequency=2, stop=3), dict(frequency=2, samples=3), dict(frequency=3, stop=2, samples=3),
+                  dict(frequency="f0", stop=3, samples=3)):
+        with pytest.raises(RuntimeError, match="A range needs"):
+            use("cst_monitor", field="efield", **wrong)
+    with pytest.raises(RuntimeError, match="too close"):
+        use("cst_monitor", field="efield", frequency=2, stop=2.00001, samples=50)
+
+
+def test_excitation_and_adaptive_mesh_apply_to_both_solvers(cst):
+    for number in (1, 2, 3):
+        use("cst_discrete_port", number=number, start=[number, 0, 0], end=[number, 0, 1])
+    use("cst_excitation", ports=[3, 1, 3], modes=[1, 2])
+    macro = cst.project.steps[-1][1]
+    assert re.findall(r'Solver.ExcitationPortMode "(\d)", "(\d)"', macro) == [("1", "1"), ("1", "2"), ("3", "1"), ("3", "2")]
+    assert 'FDSolver.AddToExcitationList "1", "1;2"' in macro and 'FDSolver.Stimulation "List", "List"' in macro
+    use("cst_excitation")
+    assert 'Solver.StimulationPort "All"' in cst.project.steps[-1][1]
+    with pytest.raises(RuntimeError, match="needs ports"):
+        use("cst_excitation", modes=[2])
+    with pytest.raises(RuntimeError, match="no port 9. Ports: 1, 2, 3"):
+        use("cst_excitation", ports=[1, 9])
+    use("cst_adaptive_mesh", max_passes=4)
+    macro = cst.project.steps[-1][1]
+    assert macro.count('.MaxPasses "4"') == 2 and '.SetType "HighFrequencyTet"' in macro
+    with pytest.raises(RuntimeError, match="min_passes"):
+        use("cst_adaptive_mesh", min_passes=5, max_passes=4)
+
+
+def test_counting_mesh_cells_keeps_the_results(cst):
+    assert use("cst_mesh_info") == dict(cells=12345)
+    use("cst_solve")
+    finish_job()
+    assert use("cst_mesh_info") == dict(cells=12345) and cst.project.solved == 1
+
+
 def test_parameters(cst):
     use("cst_set_parameter", name="W", value=38, description="patch width")
     use("cst_set_parameter", name="half", value="W/2")
@@ -141,6 +182,11 @@ def test_all_setup_and_geometry_tools_write_complete_macros(cst):
     use("cst_lumped_element", name="load", start=[0, 0, 0], end=[0, 0, 1], r=50)
     use("cst_monitor", field="farfield", frequency=2.4)
     use("cst_monitor", field="efield", frequency=2.4)
+    use("cst_monitor", field="hfield", frequency=2, stop=3, samples=5)
+    use("cst_excitation")
+    use("cst_excitation", ports=[2, 1], modes=[1, 2])
+    use("cst_adaptive_mesh")
+    use("cst_adaptive_mesh", enabled=False)
     use("cst_wcs", mode="local", origin=[0, 0, 5], normal=[1, 0, 0], u_axis=[0, 1, 0])
     use("cst_wcs", mode="global")
     use("cst_curve_points", name="line", points=[[0, 0], [5, 0], [5, 5]])
@@ -520,7 +566,7 @@ def test_cancelled_call_becomes_a_job(cst):
 
 def test_sweep_compares_values_and_restores_the_parameter(cst):
     use("cst_set_parameter", name="L", value="28")
-    use("cst_sweep", parameter="L", values=[25, 28])
+    use("cst_sweep", parameters=dict(L=[25, 28]))
     result = finish_job()["result"]
     assert [round(row["minimum"]["x"], 3) for row in result["rows"]] == [2.8, 2.5]
     assert cst.project.parameters["L"] == "28"
@@ -529,9 +575,24 @@ def test_sweep_compares_values_and_restores_the_parameter(cst):
 def test_sweep_restores_the_parameter_when_a_run_fails(cst):
     use("cst_set_parameter", name="L", value="28")
     cst.project.solve_result = False
-    use("cst_sweep", parameter="L", values=[25])
+    use("cst_sweep", parameters=dict(L=[25]))
     assert "error" in finish_job()["result"]["rows"][0]
     assert cst.project.parameters["L"] == "28"
+
+
+def test_sweep_solves_every_combination(cst):
+    use("cst_set_parameter", name="L", value="28")
+    use("cst_set_parameter", name="W", value="L+10")
+    use("cst_sweep", parameters=dict(L=[25, 28], W=[36, 38.5]))
+    result = finish_job()["result"]
+    assert [row["values"] for row in result["rows"]] == [
+        dict(L=25, W=36), dict(L=25, W=38.5), dict(L=28, W=36), dict(L=28, W=38.5)]
+    assert [round(row["minimum"]["x"], 3) for row in result["rows"]] == [2.8, 2.8, 2.5, 2.5]
+    assert cst.project.parameters == dict(L="28", W="L+10") == result["restored"]
+    with pytest.raises(RuntimeError, match="121 combinations"):
+        use("cst_sweep", parameters=dict(L=list(range(1, 12)), W=list(range(1, 12))))
+    use("cst_sweep", parameters=dict(L=[25], ghost=[1]))
+    assert "no parameter ghost" in finish_job()["error"] and cst.project.parameters["L"] == "28"
 
 
 def test_stopping_a_sweep(cst, monkeypatch, tmp_path):
@@ -559,7 +620,7 @@ class DesignEnvironment:
         return False
     monkeypatch.setattr(cst.project, "RunSolver", solve, raising=False)
     use("cst_set_parameter", name="L", value="28")
-    use("cst_sweep", parameter="L", values=[25, 26, 27])
+    use("cst_sweep", parameters=dict(L=[25, 26, 27]))
     result = use("cst_stop")["result"]
     assert len(result["rows"]) == 1 and result["stopped"] is True
     assert cst.project.parameters["L"] == "28"
@@ -619,7 +680,7 @@ def test_sweep_keeps_its_rows_when_cst_breaks(cst, monkeypatch):
     def broken():
         raise pywintypes.com_error(-2147023174, "The RPC server is unavailable.", None, None)
     monkeypatch.setattr(cst.project, "RunSolver", fragile, raising=False)
-    use("cst_sweep", parameter="L", values=[25, 26, 27])
+    use("cst_sweep", parameters=dict(L=[25, 26, 27]))
     result = finish_job()["result"]
     assert "minimum" in result["rows"][0] and ["error" in row for row in result["rows"]] == [False, True, True]
     assert result["restored"] is None and "should be 28" in result["restore_error"]
@@ -628,7 +689,7 @@ def test_sweep_keeps_its_rows_when_cst_breaks(cst, monkeypatch):
 def test_sweep_refuses_results_of_older_runs(cst, monkeypatch):
     use("cst_set_parameter", name="L", value="28")
     monkeypatch.setattr(Tree, "GetResultIDsFromTreeItem", lambda self, item: ("3D:RunID:1",))
-    use("cst_sweep", parameter="L", values=[25])
+    use("cst_sweep", parameters=dict(L=[25]))
     assert "no run" in finish_job()["result"]["rows"][0]["error"]
 
 

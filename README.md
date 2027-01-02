@@ -45,7 +45,7 @@ antennas, run RF and electromagnetic simulations, and read the results.
 </tr>
 </table>
 
-There are 125 tools. See the [full list](docs/tools.md).
+There are 127 tools. See the [full list](docs/tools.md).
 
 ## Install
 

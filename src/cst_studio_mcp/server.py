@@ -1,5 +1,7 @@
 """MCP tools for CST Studio Suite."""
 import asyncio
+import itertools
+import math
 import os
 import re
 import tempfile
@@ -242,11 +244,17 @@ async def cst_mesh(mesh: Literal["hexahedral", "tetrahedral"] = "hexahedral",
 
 @mcp.tool(annotations=WRITE)
 async def cst_mesh_info() -> dict[str, Any]:
-    """Generate the mesh and count its cells, to judge the run time before solving."""
+    """Generate the mesh and count its cells, to judge the run time before solving.
+
+    After a run with cst_adaptive_mesh it gives the cells of the refined mesh.
+    """
     def count() -> dict[str, Any]:
         mesh = invoke(session.project, "Mesh")
-        invoke(mesh, "Update")
-        return dict(cells=invoke(mesh, "GetNumberOfMeshCells"))
+        cells = invoke(mesh, "GetNumberOfMeshCells")
+        if not cells:  # CST gives 0 when the mesh is missing or outdated. Update also deletes the results
+            invoke(mesh, "Update")
+            cells = invoke(mesh, "GetNumberOfMeshCells")
+        return dict(cells=cells)
     return await session.run("generate mesh", count)
 
 
@@ -492,19 +500,87 @@ async def cst_lumped_element(name: Name, start: Point, end: Point, r: Value = 0,
 
 
 @mcp.tool(annotations=WRITE)
-async def cst_monitor(field: Literal["farfield", "efield", "hfield", "current", "powerflow"], frequency: Value) -> str:
-    """Record a field at one frequency during the next solver run. Needed for cst_farfield."""
-    formula = expression(frequency)
+async def cst_monitor(field: Literal["farfield", "efield", "hfield", "current", "powerflow"], frequency: Value,
+                      stop: Annotated[float | None, Field(description="Last frequency of a range that starts at frequency")] = None,
+                      samples: Annotated[int | None, Field(ge=2, le=100, description="Monitors in the range, evenly spaced")] = None) -> str:
+    """Record a field at one frequency, or at several with stop and samples, during the next solver run.
+
+    Needed for cst_farfield. Each field monitor in a range takes disk space: use only as many as needed.
+    """
     label = dict(farfield="farfield", efield="e-field", hfield="h-field",
                  current="surface current", powerflow="power")[field]
-    name = f"{label} (f={float(formula):g})" if isinstance(frequency, (int, float)) else f"{label} (f={formula})"
     volume = [] if field == "farfield" else [("Dimension", "Volume")]
-    return await build(f"define monitor: {name}", block(
-        "Monitor", ("Reset",), ("Name", name), *volume, ("Domain", "Frequency"),
-        ("FieldType", field.capitalize()), ("Frequency", formula), ("Create",)))
+    frequencies, caption = [frequency], ""
+    if stop is not None or samples is not None:
+        if stop is None or samples is None or isinstance(frequency, str) or stop <= frequency:
+            raise InvalidInput("A range needs frequency and stop as numbers, stop above frequency, and samples.")
+        # six digits, like the names that CST gives
+        frequencies = [float(f"{frequency + i * (stop - frequency) / (samples - 1):g}") for i in range(samples)]
+        if len(set(frequencies)) < samples:
+            raise InvalidInput("The frequencies are too close together. Use fewer samples.")
+        caption = f"define monitors: {label} (f={frequency:g} to {stop:g}, {samples})"
+
+    def monitor(value: float | str) -> tuple[str, Macro]:
+        formula = expression(value)
+        name = f"{label} (f={float(formula):g})" if isinstance(value, (int, float)) else f"{label} (f={formula})"
+        return name, block("Monitor", ("Reset",), ("Name", name), *volume, ("Domain", "Frequency"),
+                           ("FieldType", field.capitalize()), ("Frequency", formula), ("Create",))
+    names, macros = zip(*map(monitor, frequencies))
+    return await build(caption or f"define monitor: {names[0]}", join(*macros))
 
 
 # --- solver -----------------------------------------------------------------------------------
+
+
+@mcp.tool(annotations=WRITE)
+async def cst_excitation(ports: Annotated[list[PortNumber], Field(max_length=100, description="Default: all ports")] = [],
+                         modes: Annotated[list[Annotated[int, Field(ge=1, le=100)]], Field(
+                             min_length=1, max_length=100, description="Modes of each of these ports. Needs ports")] = [1]) -> str:
+    """Choose the ports that the time and frequency domain solvers excite, one after the other.
+
+    Fewer ports save time, but S-parameters exist only for the excited ones: with ports=[1] there are S1,1 and S2,1,
+    but not S1,2 and S2,2. Without ports, all ports and modes are excited. Replaces a plane wave as the source.
+    """
+    if not ports:
+        if modes != [1]:
+            raise InvalidInput("modes needs ports.")
+        return await build("define excitation: all ports", join(
+            call("Solver.StimulationPort", "All"), call("Solver.StimulationMode", "All"),
+            call("FDSolver.Stimulation", "All", "All")))
+    ports, modes = sorted(set(ports)), sorted(set(modes))
+
+    def check() -> None:  # the frequency domain solver excites all ports without a word if one does not exist
+        port = invoke(session.project, "Port")
+        found = [int(invoke(port, "GetNextPortNumber")) for _ in range(int(invoke(port, "StartPortNumberIteration")))]
+        if missing := [number for number in ports if number not in found]:
+            raise CSTError(f"There is no port {missing[0]}. Ports: {', '.join(map(str, sorted(found))) or 'none'}.")
+    await session.run("read ports", check)
+    return await build(f"define excitation: ports {', '.join(map(str, ports))}", join(
+        call("Solver.StimulationPort", "Selected"), call("Solver.ResetExcitationModes"),
+        *(call("Solver.ExcitationPortMode", port, mode, 1, 0, "default", True) for port in ports for mode in modes),
+        call("FDSolver.ResetExcitationList"),
+        *(call("FDSolver.AddToExcitationList", port, ";".join(map(str, modes))) for port in ports),
+        call("FDSolver.Stimulation", "List", "List")))
+
+
+@mcp.tool(annotations=WRITE)
+async def cst_adaptive_mesh(enabled: bool = True,
+                            max_delta_s: Annotated[float, Field(gt=0, lt=1, description="Done when no S-parameter changes more than this between two passes")] = 0.02,
+                            min_passes: Annotated[int, Field(ge=1, le=20)] = 2,
+                            max_passes: Annotated[int, Field(ge=1, le=20)] = 6) -> str:
+    """Let the time and frequency domain solvers refine the mesh until the S-parameters no longer change.
+
+    One cst_solve then solves up to max_passes times, each time with more mesh cells, so it takes much longer.
+    Start with a coarse cst_mesh. The steps are in the results under '1D Results\\Adaptive Meshing'.
+    """
+    if min_passes > max_passes:
+        raise InvalidInput("min_passes must not be above max_passes.")
+    switches = call("Solver.MeshAdaption", enabled), call("FDSolver.MeshAdaptionTet", enabled)
+    if not enabled:
+        return await build("define mesh adaption: off", join(*switches))
+    limits = ("MinPasses", min_passes), ("MaxPasses", max_passes), ("MaxDeltaS", max_delta_s)
+    return await build("define mesh adaption: on", join(*switches, *(
+        block("MeshAdaption3D", ("SetType", kind), *limits) for kind in ("Time", "HighFrequencyTet"))))
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
@@ -546,49 +622,60 @@ async def cst_stop() -> dict[str, Any]:
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
-async def cst_sweep(parameter: Name, values: Annotated[list[float], Field(min_length=1, max_length=100)],
+async def cst_sweep(parameters: Annotated[dict[Name, Annotated[list[float], Field(min_length=1, max_length=100)]], Field(
+                        min_length=1, max_length=10, description="Values per parameter, e.g. {'L': [28, 29], 'W': [36, 38]}")],
                     result: str = "1D Results\\S-Parameters\\S1,1", threshold_db: float = -10) -> dict[str, Any]:
-    """Solve once per parameter value and compare an S-parameter. Returns at once: follow it with cst_job.
+    """Solve once per combination of parameter values and compare an S-parameter. Returns at once: follow it with cst_job.
 
-    Afterwards the parameter has its old value again. Runs one simulation per value: ask the user first.
+    Afterwards the parameters have their old values again. Two parameters with 3 and 4 values are 12 simulations, and
+    100 is the limit: ask the user first.
     """
-    identifier(parameter)
+    for parameter in parameters:
+        identifier(parameter)
     text(result)
-    formulas = [expression(value) for value in values]
+    formulas = [[expression(value) for value in values] for values in parameters.values()]
+    count = math.prod(map(len, formulas))
+    if count > 100:
+        raise InvalidInput(f"These are {count} combinations. Use at most 100.")
 
     def sweep() -> dict[str, Any]:
         p = session.project
-        if not invoke_bool(p, "DoesParameterExist", parameter):
-            raise CSTError(f"There is no parameter {parameter}.")
-        original = invoke(p, "RestoreParameterExpression", parameter)
+        for parameter in parameters:
+            if not invoke_bool(p, "DoesParameterExist", parameter):
+                raise CSTError(f"There is no parameter {parameter}.")
+        original = {parameter: invoke(p, "RestoreParameterExpression", parameter) for parameter in parameters}
+
+        def store(values: dict[str, str]) -> None:
+            for parameter, value in values.items():
+                invoke(p, "StoreParameter", parameter, value)
+            invoke(p, "Rebuild")
         rows = []
         try:
-            for number, formula in enumerate(formulas, 1):
+            for number, combination in enumerate(itertools.product(*formulas), 1):
                 if session.stopping:
                     break
-                session.progress = f"{number} of {len(formulas)}: {parameter} = {formula}"
-                row: dict[str, Any] = dict(value=float(formula))
+                values = dict(zip(parameters, map(str, combination)))
+                session.progress = f"{number} of {count}: " + ", ".join(f"{name} = {value}" for name, value in values.items())
+                row: dict[str, Any] = dict(values={name: float(value) for name, value in values.items()})
                 session.mark()
                 try:
-                    invoke(p, "StoreParameter", parameter, str(formula))
-                    invoke(p, "Rebuild")
+                    store(values)
                     invoke(p, "RunSolver")
                     found = results.s_parameter(session, result, threshold_db, results.CURRENT_RUN)
                     row |= dict(minimum=found["minimum"], bands_below_threshold=found["bands_below_threshold"])
-                except (CSTError, pywintypes.com_error) as error:  # this value failed, the next may work
+                except (CSTError, pywintypes.com_error) as error:  # this combination failed, the next may work
                     row["error"] = session.explained(error)
                 rows.append(row)
         finally:
-            found = dict(parameter=parameter, result=result, threshold_db=threshold_db, rows=rows,
-                         stopped=session.stopping, restored=original)
+            found = dict(result=result, threshold_db=threshold_db, rows=rows, stopped=session.stopping, restored=original)
             try:
-                invoke(p, "StoreParameter", parameter, original)
-                invoke(p, "Rebuild")
+                store(original)
             except (CSTError, pywintypes.com_error) as error:  # the rows may be the result of hours
-                found |= dict(restored=None, restore_error=f"{parameter} should be {original} again. {explain(error)}")
+                old = ", ".join(f"{name} should be {value}" for name, value in original.items())
+                found |= dict(restored=None, restore_error=f"{old} again. {explain(error)}")
         return found
     session.require_project()
-    return await session.start(f"sweep of {parameter}", sweep)
+    return await session.start(f"sweep of {', '.join(parameters)}", sweep)
 
 
 # --- results ----------------------------------------------------------------------------------
