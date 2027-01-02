@@ -929,6 +929,28 @@ def test_attach_finds_an_older_running_version(cst, monkeypatch):
     assert cst.quiet == []  # a window that belongs to the user keeps its dialogs
 
 
+def test_open_takes_the_project_it_asked_for(cst, tmp_path):
+    file = tmp_path / "antenna.v1.cst"
+    file.write_text("project")
+    use("cst_release")
+    cst.active = cst.project  # another session activates its own project meanwhile
+    assert use("cst_open", path=str(file))["source"] == str(file)
+    assert server.session.project is cst.opened[str(file)]
+    use("cst_release")
+    use("cst_open", path=str(file))  # open already, so CST only activates it
+    assert server.session.project is cst.opened[str(file)]
+
+
+def test_open_refuses_the_project_of_another_session(cst, tmp_path, monkeypatch):
+    file = tmp_path / "antenna.cst"
+    file.write_text("project")
+    use("cst_release")
+    monkeypatch.setattr(cst, "OpenFile", lambda path: None)
+    with pytest.raises(RuntimeError, match="another project is active"):
+        use("cst_open", path=str(file))
+    assert use("cst_status")["connected"] is False
+
+
 def test_closed_cst_is_reported(cst, monkeypatch):
     def gone():
         raise pywintypes.com_error(-2147023174, "The RPC server is unavailable.", None, None)
@@ -947,6 +969,7 @@ def test_status_answers_even_when_cst_does_not(cst, monkeypatch):
 
 def test_text_instead_of_a_project_is_an_error(cst, monkeypatch):
     use("cst_release")
+    monkeypatch.setattr(cst, "OpenFile", lambda path: None)
     monkeypatch.setattr(cst, "Active3D", lambda: "strange text", raising=False)
     with pytest.raises(session_module.CSTError, match="no active 3D project"):
         server.session.connect("open", "", "x")

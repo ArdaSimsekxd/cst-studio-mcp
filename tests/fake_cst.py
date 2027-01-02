@@ -421,7 +421,7 @@ class Project:
 
 
 class App:
-    def __init__(self): self.project, self.quiet, self.schematic = Project(), [], Schematic()
+    def __init__(self): self.project, self.quiet, self.schematic, self.opened = Project(), [], Schematic(), {}
     def ActiveDS(self): return self.schematic
     def NewMWS(self): return self.project
 
@@ -432,7 +432,15 @@ class App:
     def NewPS(self):
         self.kind = "particle"
         return self.project
-    def OpenFile(self, path): self.opened = path
+    def OpenFile(self, path):
+        """Like CST: gives the project, or None and activates it if it was already open."""
+        found = self.opened.get(path)
+        if found:
+            self.active = found
+            return None
+        self.opened[path] = Project()
+        self.opened[path].path = path.removesuffix(".cst")
+        return self.opened[path]
     active = None  # set when the user activates another project
     def Active3D(self): return self.active or self.project
     def SetQuietMode(self, on): self.quiet.append(on)

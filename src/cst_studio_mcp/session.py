@@ -321,14 +321,16 @@ class Session:
         if mode == "new":
             project = invoke(app, create)
         else:
-            if mode == "open":
-                invoke(app, "OpenFile", path)
-            project = invoke(app, "Active3D")
+            # OpenFile gives the project, or nothing if it was already open. Programs share one CST, so the active
+            # project can belong to another one.
+            project = (invoke(app, "OpenFile", path) if mode == "open" else None) or invoke(app, "Active3D")
         # Without an open 3D project CST returns text here, not an object.
         if project is None or isinstance(project, (str, int)):
             raise CSTError("CST has no active 3D project. If a CST window was opened, it is still open."
                            + (" This CST edition may not include cable projects: the Learning Edition does not."
                               if create == "NewCS" else ""))
+        if mode == "open" and Path(invoke(project, "GetProjectPath", "Project") + ".cst").resolve() != Path(path):
+            raise CSTError(f"CST did not give {path}: another project is active. Another program may be using CST. Retry.")
         self.app, self._project, self.version = app, project, version
         self.source, self.owns_window = path or mode, mode != "attach"
         return self.describe()
